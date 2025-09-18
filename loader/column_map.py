@@ -48,20 +48,21 @@ class ColumnMap:
     # Construction                                                       #
     # ------------------------------------------------------------------ #
     def __init__(
-        self,
-        history_col: str = "history",
-        item_col: str = "item_id",
-        label_col: str = "click",
-        user_col: str = "user_id",
-        group_col: str = "user_id",
-        neg_col: str | None = None,
-    ) -> None:
-        # raw column names ------------------------------------------------
+            self,
+            history_col: str = 'history',
+            item_col: str = 'item_id',
+            label_col: str = 'click',
+            user_col: str = 'user_id',
+            group_col: str = 'user_id',
+            entity_col: str = 'entity',
+            neg_col: str = None,
+    ):
         self.history_col = history_col
         self.item_col = item_col
         self.label_col = label_col
         self.group_col = group_col
         self.user_col = user_col
+        self.entity_col = entity_col
         self.neg_col = neg_col
 
         # an artificial column sometimes added to represent padding masks

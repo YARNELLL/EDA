@@ -14,7 +14,7 @@ policy:
   epoch_batch: ${epoch_batch:0}$
   batch_size: ${batch_size}$
   device: gpu
-  n_warmup: ${warmup:0}$
+  n_warmup: ${warmup:0.08}$
   check_interval: ${interval:-2}$
   simple_dev: ${simple_dev:false}$
   disable_tqdm: ${disable_tqdm:false}$

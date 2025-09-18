@@ -154,8 +154,8 @@ class EmbeddingHub:
         self.vocab_table = nn.ModuleDict()
         self.feature_table = nn.ModuleDict()
 
-        self._pretrained_vocab_embeddings: Dict[str, PretrainedEmbedding] = {}
-        self._pretrained_feature_embeddings: Dict[str, PretrainedEmbedding] = {}
+        self._pretrained_vocab_embeddings: Dict[str, PretrainedEmbedding] = dict()
+        self._pretrained_job_embeddings: Dict[str, PretrainedEmbedding] = dict()
 
     # ------------------------------------------------------------------ #
     # Loading of external vectors                                        #
@@ -322,20 +322,15 @@ class EmbeddingHub:
         if vocab.name in self.vocab_table:
             return  # already present
 
-        if vocab.name not in self._pretrained_vocab_embeddings:
-            # Fresh randomly initialized embedding
-            pnt(f"create vocab {vocab.name} ({vocab.size}, {self.embedding_dim})")
-            self.vocab_table.add_module(
-                vocab.name,
-                nn.Embedding(
-                    num_embeddings=vocab.size,
-                    embedding_dim=self.embedding_dim,
-                ).to(Env.device),
-            )
+        if vocab.name not in self._pretrained_vocab_embeddings: # 没有预训练的embedding，随机初始化
+            pnt(f'--- create vocab {vocab.name} ({vocab.size}, {self.embedding_dim})')
+            self.vocab_table.add_module(vocab.name, nn.Embedding(
+                num_embeddings=vocab.size,
+                embedding_dim=self.embedding_dim
+            ).to(Env.device))
             return
-
-        # Otherwise: build from pre-trained weights
-        pnt(f"build pretrained embedding for vocab {vocab.name} ({vocab.size}, {self.embedding_dim})")
+        # 有预训练的embedding
+        pnt(f'--- build pretrained embedding for vocab {vocab.name} ({vocab.size}, {self.embedding_dim})')
         pe = self._pretrained_vocab_embeddings[vocab.name]
         self._process_pretrained_embedding(vocab.name, vocab.size, pe)
         self.vocab_table.add_module(vocab.name, pe.embedder.to(Env.device))

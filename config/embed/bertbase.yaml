@@ -1,7 +1,7 @@
 embeddings:
 - frozen: true
   path: data/embeddings/bertbase.npy
-  vocab_name: bert
+  vocab_name: <vocab_name>
 name: bertbase
 transformation: auto
 transformation_dropout: 0.1

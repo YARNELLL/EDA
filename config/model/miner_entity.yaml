@@ -1,0 +1,6 @@
+$$import:
+  - common/operators/item-transformer-entity.yaml
+  - common/operators/user-polyattention.yaml
+name: MINER
+meta:
+  predictor: MINER

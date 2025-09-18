@@ -273,13 +273,11 @@ class BaseProcessor(abc.ABC):
         # ------------------------ USER VOCAB ---------------------------
         user_vocab = Vocab(name=self.UID_COL)
         user_vocab.extend(list(self.user_df[self.UID_COL]))
-        user_vocab.counter.activate()
+        user_vocab.counter.activate() # 开始计数，主要是查看交互数据里面是否包含元用户
         for df in self.interactions.values():
             user_vocab.extend(list(df[self.UID_COL]))
-        
-        used_users = set(user_vocab[u] for u in user_vocab.counter.trim(min_count=1))
-        self.user_df = self.user_df[self.user_df[self.UID_COL].isin(used_users)].reset_index(drop=True)
-        pnt(f"compressed to {len(self.user_df)} users")
+        used_users = user_vocab.counter.trim(min_count=1) # 过滤掉没有交互记录的用户
+        used_users = set([user_vocab[u] for u in used_users])
 
         # ------------------------ ITEM VOCAB ---------------------------
         slicer = Feature.get_slice(self.NEG_TRUNCATE)

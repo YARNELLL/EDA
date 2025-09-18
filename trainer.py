@@ -151,23 +151,20 @@ class Trainer(Tester):
                                 metrics=[self.exp.store.metric],
                                 bar=dev_bar)
         return results, results[self.exp.store.metric]
-
-    # ------------------------------------------------------------------ #
-    # Training loop                                                      #
-    # ------------------------------------------------------------------ #
-    def train(self) -> None:
-        """
-        Outer epoch loop + gradient accumulation + early stopping.
-        """
+    # 训练程序
+    def train(self):
+        # 监视器
+        # 判断是否需要提前停止训练
         monitor = Monitor(
             patience=self.exp.store.patience,
             minimize=Env.simple_dev or MetricPool.is_minimize(self.exp.store.metric)
         )
 
         dev_func = self.simple_evaluate if Env.simple_dev else self.dev
-
+        # 训练需要的步数
         train_steps = len(self.manager.train_set) // self.exp.policy.batch_size
         accumulate_step = 0
+        # 累积训练的步数间隔
         accumulate_batch = self.exp.policy.accumulate_batch or 1
 
         # Interval at which we log `loss=` lines to the .log file
@@ -293,14 +290,8 @@ class Trainer(Tester):
         self.test()                   # test set evaluation
 
 
-# ---------------------------------------------------------------------- #
-# Convenience wrapper for Hydra / Slurm jobs                             #
-# ---------------------------------------------------------------------- #
-def get_configurations(kwargs: Optional[Dict[str, Any]] = None):
-    """
-    Parse CLI arguments but allow overriding via a kwargs dict to make
-    the function usable from a Jupyter notebook or another Python script.
-    """
+def get_configurations(kwargs=None):
+    # print(kwargs)
     return CommandInit(
         required_args=['data', 'model'],
         default_args=dict(

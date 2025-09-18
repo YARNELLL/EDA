@@ -80,40 +80,37 @@ from model.operators.base_operator import BaseOperator
 from model.predictors.base_predictor import BasePredictor
 from utils.structure import Structure
 
+# Manager类核心作用：
+
+# 数据管理：统一加载物品、用户、交互数据，处理列映射、过滤、缓存。
+
+# 模型配置：根据配置选择模型组件（编码器、预测器），初始化全局配置。
+
+# 嵌入管理：加载预训练嵌入并注册到嵌入中心。
+
+# 数据集构建：生成PyTorch兼容的DataSet和DataLoader。
+
+# 流程控制：管理训练/评估模式切换、负采样、快速评估等流程。
 
 class Manager:
-    """
-    Orchestrates data preparation, model construction and loader
-    creation for one experimental run.
+    item_ut: LegoUT # 物品数据单元
+    user_ut: LegoUT # 用户数据单元
+    fast_ut: LegoUT  # for fast evaluation # 快速评估专用数据单元
+    item_inputs: list[str]  # 物品特征输入列名列表
+    inter_uts: dict[str, LegoUT] # 交互数据单元（按模式划分）
+    inter_sets: dict[str, DataSet]  # 交互数据集（按模式划分）
+    cm: ColumnMap # 列名映射配置
 
-    The constructor performs *all* heavy lifting; afterwards only cheap
-    bookkeeping is needed when switching phases.
-    """
+    item_operator_class: Optional[Type[BaseOperator]] # 物品编码器类
+    user_operator_class: Type[BaseOperator] # 用户编码器类
+    predictor_class: Type[BasePredictor] # 预测器类
+    lego_config: LegoConfig # 全局配置对象
+    # 模式
+    modes = {Symbols.train, Symbols.dev, Symbols.test} # 支持的模式（训练/验证/测试）
 
-    # ------------------------------------------------------------------ #
-    # *Class-level* attributes are only used for type annotations        #
-    # ------------------------------------------------------------------ #
-    item_ut: LegoUT
-    user_ut: LegoUT
-    fast_ut: LegoUT                         # synthetic UT for fast eval
-    item_inputs: list[str]
+    embedding_hub: EmbeddingHub # 嵌入管理组件
 
-    inter_uts: dict[Symbol, LegoUT]
-    inter_sets: dict[Symbol, DataSet]
-
-    cm: ColumnMap
-
-    item_operator_class: Optional[Type[BaseOperator]]
-    user_operator_class: Type[BaseOperator]
-    predictor_class: Type[BasePredictor]
-
-    lego_config: LegoConfig
-    legommender: Legommender
-    resampler: Resampler
-
-    modes = {Symbols.train, Symbols.dev, Symbols.test}
-
-    eh: EmbeddingHub
+    checkpoint_paths: list[str] # 模型检查点路径列表
 
     # ------------------------------------------------------------------ #
     # Constructor                                                        #
@@ -133,96 +130,97 @@ class Manager:
         self.model = model
         self.exp = exp
 
-        # -------------------------------------------------------------- #
-        # Sequential build-up                                            #
-        # -------------------------------------------------------------- #
-        self.load_data()            # → UnitTypes, ColumnMap …
-        self.load_model_configs()   # → item/user op class, predictor …
+        self.load_data()
+        self.load_model_configs()
+        self.load_embeddings()
+        self.lego_config.build_components() # 构建模型组件
+        self.lego_config.register_inputer_vocabs()  # 注册词表 目前看到的用处是针对[PAD]、[CLS]、[SEP]构造词表
 
-        self.load_embeddings()      # → EmbeddingHub
+        self.legommender = Legommender(self.lego_config)    # 推荐系统主模块
+        self.resampler = Resampler(self.lego_config)    # 数据重采样模块
 
-        # Build operators / predictor (→ inside LegoConfig)
-        self.lego_config.build_components()
-        self.lego_config.register_inputer_vocabs()
-
-        # Instantiate the actual network & helpers
-        self.legommender = Legommender(self.lego_config)
-        self.resampler = Resampler(self.lego_config)
-
-        # Wrap UTs with DataSet + Resampler
-        self.load_datasets()
+        self.load_datasets()    # 加载数据集
+        # self.load_checkpoint_paths()
 
     # ------------------------------------------------------------------ #
     # 1) Dataset / UnitType handling                                     #
     # ------------------------------------------------------------------ #
     def load_items(self):
-        """
-        Prepare the *item* UnitType – may include replication of
-        columns and truncation masks as requested by the yaml.
-        """
-        ut = UTHub.get(self.data.item.ut)
-        inputs = self.data.item.inputs()
+        ut = UTHub.get(self.data.item.ut) # 获取路径 # 从UTHub获取LegoUT实例
+        # inputs = self.data.item.inputs()
+        inputs = self.data.item.inputs  # 获取配置中的输入列
 
-        input_cols = []
-        selected_attrs = {}
-
+        input_cols = [] # 最终输入列列表
+        selected_attrs = dict() # 列名与截断配置的映射
         for value in inputs:
-            if isinstance(value, dict):  # {"col": truncate}
-                col, truncate = next(iter(value.items()))
+            if isinstance(value, dict): # 解析列配置（可能含截断参数）
+                if len(value) != 1:
+                    raise ValueError(f'Invalid input column: {inputs}')
+                col, truncate = list(value.items())[0]
             else:
                 col, truncate = value, None
 
+            # 处理列复制逻辑（如 "current_col -> new_col"）
             with ut:
                 current_col = None
-                if "->" in col:          # deep replicate
-                    current_col, col = map(str.strip, col.split("->"))
+                if '->' in col:
+                    # 立即复制列（非延迟）
+                    current_col, col = list(map(str.strip, col.split('->')))
                     ut.replicate(current_col, col, lazy=False)
-                elif "-->" in col:       # shallow replicate
-                    current_col, col = map(str.strip, col.split("-->"))
+                elif '-->' in col:
+                    # 延迟复制列（lazy=True）
+                    current_col, col = list(map(str.strip, col.split('-->')))
                     ut.replicate(current_col, col, lazy=True)
                 if current_col is not None:
-                    pnt(f"Replicated {current_col} to {col}")
-
+                    pnt(f'Replicated {current_col} to {col}') # 打印日志
+            
+            # 记录最终列名和截断配置
             selected_attrs[col] = truncate
             input_cols.append(col)
 
-        # Make sure the key feature is always present
-        selected_attrs[ut.key_feature.name] = None
-        ut.rebuild(selected_attrs)
+        # 添加主键列并重建UT
+        selected_attrs[ut.key_job.name] = None
+        ut.rebuild(selected_attrs)  # 根据选中列重建数据单元
         return ut, input_cols
 
     def load_users(self):
         ut = UTHub.get(self.data.user.ut)
+        # 按配置截断用户历史序列
         if self.data.user.truncate:
             ut.retruncate(
-                feature=ut.meta.features[self.cm.history_col],
-                truncate=self.data.user.truncate,
+                job=ut.meta.jobs[self.cm.history_col],  # 历史列对应的工作
+                truncate=self.data.user.truncate    # 截断长度
             )
         return ut
 
     def load_interactions(self):
-        uts = {}
-        for mode in self.modes:
-            uts[mode] = UTHub.get(self.data.inter[mode.name], use_filter_cache=True)
+        uts = dict()
+        for mode in self.modes: # 遍历所有模式（train/dev/test）
+            uts[mode] = UTHub.get(self.data.inter[mode.name], use_filter_cache=True)    # 获取对应模式的交互数据路径 # 启用过滤缓存 #get函数里面也是LegoUT.load，加了一层缓存机制
         return uts
 
     def create_fast_ut(self):
-        """
-        Build a ‘dummy’ interaction UT that contains exactly *one*
-        candidate per user.  This greatly speeds up the caching step
-        during evaluation because we can iterate *user-wise* instead of
-        *interaction-wise*.
-        """
-        ut: LegoUT = LegoUT.load(self.data.inter.test)
+        ut: LegoUT = LegoUT.load(self.data.inter.test)  # 加载测试集UT，不使用过滤的缓存数据
         user_num = len(self.user_ut)
+        # 生成虚拟数据用于快速评估
         reset_data = {
-            ut.key_feature.name: list(range(user_num)),
+            ut.key_job.name: list(range(user_num)), # 主键
             self.cm.item_col: [[0] for _ in range(user_num)],
             self.cm.user_col: list(range(user_num)),
             self.cm.label_col: [[0] for _ in range(user_num)],
-            # group col might coincide with user col
-            self.cm.group_col: list(range(user_num)),
         }
+        # reset_data = {
+        #     'index': [0, 1, 2, ...],
+        #     'item_id': [[0], [0], [0], ...],
+        #     'user_id': [0, 1, 2, ...],
+        #     'click': [[0], [0], [0], ...]
+        # }
+        # the group column may be the same as the user column
+        # 分组ID（通常=用户ID）
+        reset_data.update({
+            self.cm.group_col: list(range(user_num)),
+        })
+        # 重置数据内容
         ut.reset(reset_data)
         return ut
 
@@ -244,9 +242,10 @@ class Manager:
         self.fast_ut = self.create_fast_ut()
         self.inter_uts[Symbols.fast_eval] = self.fast_ut
 
-        # Make sure all interaction UTs contain *all* user columns
+        # 将用户数据合并到交互数据中
         for mode in self.inter_uts:
             with self.inter_uts[mode] as ut:
+                # 存在vocab_size大小不一致问题
                 ut.union(self.user_ut, soft_union=False)
 
         # Optional filters defined in yaml
@@ -255,12 +254,9 @@ class Manager:
                 for filter_str in self.data.inter.filters[col]:
                     for mode in self.inter_uts:
                         ut = self.inter_uts[mode]
-                        before = len(ut)
-                        ut.filter(filter_str, col=col)
-                        pnt(
-                            f"Filter {col} with {filter_str} in {mode} phase: "
-                            f"{before} → {len(ut)}"
-                        )
+                        sample_num = len(ut)
+                        ut.filter(filter_str, col=col) # 目前满足条件被过滤的数据
+                        pnt(f'Filter {col} with {filter_str} in {mode} phase, sample num: {sample_num} -> {len(ut)}')
 
         # Final step: teach ColumnMap all vocab columns
         self.cm.set_column_vocab(self.fast_ut)
@@ -313,13 +309,10 @@ class Manager:
             transformation=self.embed.transformation,
             transformation_dropout=self.embed.transformation_dropout,
         )
-        # Pre-trained embeddings
-        for info in self.embed.embeddings:
-            self.eh.load_pretrained_embedding(**info())
-
-        # Register vocabs that will be needed later
-        if self.lego_config.use_item_content:
-            self.eh.register_ut(self.item_ut, self.item_inputs)
+        for info in self.embed.embeddings: # 这里可以添加多个嵌入向量源
+            self.embedding_hub.load_pretrained_embedding(**info)
+        if self.lego_config.use_item_content:   # 注册词表或数据单元
+            self.embedding_hub.register_ut(self.item_ut, self.item_inputs)
         else:
             self.eh.register_vocab(self.item_ut.key_feature.tokenizer.vocab)
 
@@ -333,7 +326,7 @@ class Manager:
         if self.exp.policy.simple_dev:
             modes.append(Symbols.dev)
 
-        filter_str = "lambda x: x == 1"
+        filter_str = 'lambda x: x == 1' # 这里使用了新的过滤机制，会缓存，这里过滤的是正样本
 
         for mode in modes:
             ut = self.inter_uts[mode]

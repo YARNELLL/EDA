@@ -114,38 +114,32 @@ class LegoUT(UniTok):
 
         return ut
 
-    # ------------------------------------------------------------------ #
-    # Internal helpers                                                   #
-    # ------------------------------------------------------------------ #
-    def _filter_equals(self, other: Dict[str, Any]) -> bool:
-        """
-        Check whether `other` (one entry from the meta-file) describes
-        *exactly* the same filter configuration as the one currently
-        stored in the instance variables.
-        """
-        # Early out if mandatory keys are missing
-        if (
-            self.gft.name not in other
-            or self.fft.name not in other
-            or self.pth.name not in other
-        ):
+    # 比较当前过滤条件与缓存中的配置是否完全一致，包括通用过滤器和任务特定过滤器。
+    def _filter_equals(self, other: dict):
+        if self.gft.name not in other or self.jft.name not in other or self.pth.name not in other:
             return False
 
+        # 通用过滤器
         general_filters = other[self.gft.name]
-        feature_specific_filters = other[self.fft.name]
+        # 任务特定过滤器
+        job_specific_filters = other[self.jft.name]
 
-        # Compare general (column-agnostic) filters
+        # 数量不一样
         if len(general_filters) != len(self._general_filters):
             return False
+
+        # 类型不一样
         for func in general_filters:
             if func not in self._general_filters:
                 return False
 
-        # Compare column-specific filters
-        if len(feature_specific_filters) != len(self._feature_specific_filters):
+        # 数量不一样
+        if len(job_specific_filters) != len(self._job_specific_filters):
             return False
-        for feature_name, func_list in feature_specific_filters.items():
-            if feature_name not in self._feature_specific_filters:
+        
+        # 类型不一样
+        for job_name, func_list in job_specific_filters.items():
+            if job_name not in self._job_specific_filters:
                 return False
             if len(func_list) != len(self._feature_specific_filters[feature_name]):
                 return False
@@ -155,33 +149,26 @@ class LegoUT(UniTok):
 
         return True
 
-    # ------------------------------------------------------------------ #
-    # Cache management                                                   #
-    # ------------------------------------------------------------------ #
-    def _store_cache(self) -> None:
-        """Persist the current `_legal_indices` together with its meta."""
-        pnt(f"store filter cache on {str(self)}")
+    # 生成随机文件名，保存_legal_indices到该文件，更新缓存元数据。
+    def _store_cache(self):
+        pnt(f'store filter cache on {str(self)}')
 
         # Give the data file a random name to avoid collisions
         filter_name = f"{function.get_random_string(6)}.pkl"
         filter_path = os.path.join(self._filter_cache_dir, filter_name)
+        PickleHandler.save(self._legal_indices, filter_path) # 其他pkl文件存储的是合法下标
+        # json.dump(self._legal_indices, cast(SupportsWrite, open(filter_path, 'w')))
+        self._caches.append({
+            self.gft.name: self._general_filters,
+            self.jft.name: self._job_specific_filters,
+            self.pth.name: filter_name
+        })
+        # json.dump(self.cached_filters, cast(SupportsWriteStr, open(self.cached_filters_path, 'w')))
+        PickleHandler.save(self._caches, self._filter_cache_meta_path)  # filter_cache.pkl存储使用的过滤规则以及文件名字
+        self._load_cache()
 
-        # Save index list
-        io.pkl_save(self._legal_indices, filter_path)
-
-        # Update meta information and save
-        self._caches.append(
-            {
-                self.gft.name: self._general_filters,
-                self.fft.name: self._feature_specific_filters,
-                self.pth.name: filter_name,
-            }
-        )
-        io.pkl_save(self._caches, self._filter_cache_meta_path)
-        self._load_cache()     # reload so that file count is correct
-
-    def _load_cache(self) -> None:
-        """Populate `self._caches` if meta file exists."""
+    # 若启用缓存，加载已保存的缓存信息到_caches列表。
+    def _load_cache(self):
         self._caches = []
         if not self._use_filter_cache:
             return
@@ -189,19 +176,8 @@ class LegoUT(UniTok):
             self._caches = io.pkl_load(self._filter_cache_meta_path)
         pnt(f"load {len(self._caches)} filter caches on {str(self)}")
 
-    # ------------------------------------------------------------------ #
-    # Public API overrides                                               #
-    # ------------------------------------------------------------------ #
-    def filter(self, func: str, col: str | None = None) -> "LegoUT":
-        """
-        Apply a filter function (given as its *string representation*) to
-        the dataset, optionally restricted to a single column.
-
-        When caching is enabled, the method first tries to find a
-        matching pre-computed index list.  If none is found, the base
-        implementation (`UniTok.filter`) is executed and the result is
-        cached for future runs.
-        """
+    # 记录当前过滤函数，检查是否有匹配缓存。存在则加载，否则执行过滤并存储新缓存。
+    def filter(self, func: str, col=None):
         if self._use_filter_cache:
             # ------------------------------------------------------------------
             # 1) Record the requested filter in our bookkeeping structures
@@ -220,20 +196,14 @@ class LegoUT(UniTok):
             # ------------------------------------------------------------------
             for cached_filter in self._caches:
                 if self._filter_equals(cached_filter):
-                    # bingo – load the stored indices and flags
-                    path = os.path.join(
-                        self._filter_cache_dir, cached_filter[self.pth.name]
-                    )
-                    self._legal_indices = io.pkl_load(path)
-                    self._legal_flags = [False] * self._sample_size
+                    path = os.path.join(self._filter_cache_dir, cached_filter[self.pth.name])
+                    self._legal_indices = PickleHandler.load(path)
+                    self._legal_flags = [False] * self._sample_size # valid/filters/YjSewY.pkl 载入后的个数为593105，但是self._sample_size的大小为575986
                     for index in self._legal_indices:
                         self._legal_flags[index] = True
-                    return self   # early return, no need to recompute
-
-        # ------------------------------------------------------------------
-        # 3) Cache miss or caching disabled – fall back to UniTok implementation
-        # ------------------------------------------------------------------
-        super().filter(eval(func), col)   # evaluate string to function
+                    return self
+        # 执行过滤
+        super().filter(eval(func), col)
 
         # ------------------------------------------------------------------
         # 4) Store the newly computed result if caching is requested
@@ -243,31 +213,13 @@ class LegoUT(UniTok):
 
         return self
 
-    # --------------------- #
-    # Utility functionality #
-    # --------------------- #
-    def reset(self, data: Dict[str, Any]) -> None:
-        """
-        Replace `self.data` and reset internal indices.
-
-        Useful when you want to plug pre-filtered or otherwise manipulated
-        data frames back into the same LegoUT object.
-        """
+    # 更新数据并重新初始化索引，用于数据更新后的状态恢复。
+    def reset(self, data: dict):
         self.data = data
-        self.init_indices()    # UniTok helper
+        self.init_indices()
 
-    def rebuild(self, selected_attrs: Dict[str, int | None]) -> None:
-        """
-        (Re)apply truncation on specified attributes and remember which
-        attributes are currently selected.
-
-        Parameters
-        ----------
-        selected_attrs : dict[str, int | None]
-            Mapping `attribute_name -> truncate_length`.  
-            If *truncate_length* evaluates to `False`/`0` no truncation is
-            performed for that attribute.
-        """
+    # 根据传入的属性字典，对指定属性进行截断处理，并记录选中的属性。
+    def rebuild(self, selected_attrs: dict):
         attrs = set()
         for attr, truncate in selected_attrs.items():
             attrs.add(attr)
@@ -275,9 +227,7 @@ class LegoUT(UniTok):
                 self.retruncate(attr, truncate)
         self._selected_attrs = tuple(attrs)
 
-    # ------------------------------------------------------------------ #
-    # Data access                                                        #
-    # ------------------------------------------------------------------ #
+    # 若有选中属性，则限制返回的数据只包含这些属性；否则正常返回。
     def __getitem__(self, item):
         """
         Forward to the base implementation but respect

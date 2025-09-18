@@ -158,10 +158,10 @@ class Legommender(nn.Module):
 
         # -------------- 2) need to compute embeddings --------------- #
         if not Env.lm_cache:
-            # Content comes from the operator’s inputer
-            _orig_shape = None
-            item_content = self.shaper.transform(batch[col])
-            mask = self.item_op.inputer.get_mask(item_content)
+            _shape = None
+            item_content = self.shaper.transform(batch[col])  # batch_size, click_size, max_seq_len -> batch_size * click_size, max_seq_len
+            attention_mask = self.item_op.inputer.get_mask(item_content)
+            # 进行ID->特征向量转换
             item_content = self.item_op.inputer.get_embeddings(item_content)
         else:
             # LM cache: `batch[col]` already contains token ids
@@ -206,6 +206,7 @@ class Legommender(nn.Module):
         if self.config.use_item_content and not self.flatten_mode:
             clicks = self.get_item_content(batch, self.cm.history_col)
         else:
+            # 进行ID->特征向量转换
             clicks = self.user_op.inputer.get_embeddings(batch[self.cm.history_col])
 
         return self.user_op(
@@ -213,37 +214,17 @@ class Legommender(nn.Module):
             mask=batch[self.cm.mask_col].to(Env.device),
         )
 
-    # ------------------------------------------------------------------ #
-    # Forward                                                           #
-    # ------------------------------------------------------------------ #
-    def forward(self, batch: dict):
-        """
-        Main inference / training entry point.
-
-        Behaviour depends on the global flags stored in `loader.env.Env`:
-
-        Env.is_testing == True OR (Env.is_evaluating and not Env.simple_dev)
-            → returns *scores*  (no loss)
-
-        otherwise
-            → returns *loss*
-        """
-        # Ensure candidate dimension is present (B × 1)
+    def forward(self, batch):
+        # 如果只有一个目标物品需要添加一个维度
         if isinstance(batch[self.cm.item_col], torch.Tensor) and batch[self.cm.item_col].dim() == 1:
             batch[self.cm.item_col] = batch[self.cm.item_col].unsqueeze(1)
 
-        # -------------- embeddings ---------------------------------- #
-        # item side
+        # 是否使用物品内容特征，也就是文本信息
         if self.config.use_item_content:
             item_embeddings = self.get_item_content(batch, self.cm.item_col)
-        else:
-            vocab_name = (
-                self.config.user_ut.meta.features[self.cm.history_col]
-                .tokenizer.vocab.name
-            )
-            item_embeddings = self.eh(vocab_name, col_name=self.cm.history_col)(
-                batch[self.cm.item_col].to(Env.device)
-            )
+        else: # 只是用Id特征
+            vocab = self.config.user_ut.meta.jobs[self.cm.history_col].tokenizer.vocab.name
+            item_embeddings = self.embedding_hub(vocab, col_name=self.cm.history_col)(batch[self.cm.item_col].to(Env.device))
 
         # user side
         user_embeddings = self.get_user_content(batch)

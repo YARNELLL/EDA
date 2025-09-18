@@ -69,11 +69,8 @@ class PathHub:
         return os.path.join("checkpoints", self.data_name, self.model_name)
 
     @property
-    def log_path(self) -> str:
-        """
-        Path to the textual log file of the current experiment run.
-        """
-        return os.path.join(self.checkpoint_base_dir, f"{self.signature}.log")
+    def checkpoint_base_dir(self):
+        return os.path.join('checkpoints', self.data_name, self.model_name) # checkpoint的路径
 
     @property
     def cfg_path(self) -> str:
@@ -83,11 +80,8 @@ class PathHub:
         return os.path.join(self.checkpoint_base_dir, f"{self.signature}.json")
 
     @property
-    def ckpt_path(self) -> str:
-        """
-        Path to the PyTorch checkpoint (*.pt) file.
-        """
-        return os.path.join(self.checkpoint_base_dir, f"{self.signature}.pt")
+    def cfg_path(self):
+        return os.path.join(self.checkpoint_base_dir, f'{self.signature}.json') # config内容保存的路径
 
     @property
     def result_path(self) -> str:

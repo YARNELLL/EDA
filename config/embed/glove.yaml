@@ -5,3 +5,5 @@ embeddings:
 name: glove
 transformation: auto
 transformation_dropout: 0.1
+
+# <vocab_name> 可选glove

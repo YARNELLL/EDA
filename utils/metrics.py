@@ -132,7 +132,8 @@ class MRR0(Metric):
     group = True
     minimize = False
 
-    def calculate(self, scores, labels):
+    def calculate(self, scores: list, labels: list):
+        # 只考虑第一个下表为1的真实标签
         ranked_indices = sorted(range(len(scores)), key=lambda x: scores[x], reverse=True)
 
         for rank, idx in enumerate(ranked_indices, start=1):  # rank starts at 1
@@ -153,9 +154,16 @@ class MRR(Metric):
     group = True
     minimize = False
 
-    def calculate(self, scores, labels):
+    def calculate(self, scores: list, labels: list):
+        # 先按照分数从高到低排序，返回一个下标和labels对应的列表
+        # scores = [0.8, 0.9, 0.7]
+        # label = [0, 1, 0]
+        # order = [1, 0, 2]
+        # y_true = [1, 0, 0]
+        # 由于一个样本有好几个为1的真实标签
         order = sorted(range(len(scores)), key=lambda x: scores[x], reverse=True)
-        y_true = [labels[i] for i in order]               # labels in ranked order
+
+        y_true = [labels[i] for i in order]
         rr_score = [y_true[i] / (i + 1) for i in range(len(y_true))]
         return sum(rr_score) / sum(y_true)                # mean over positives
 

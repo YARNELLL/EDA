@@ -45,7 +45,8 @@ class TransformerOperator(BaseOperator):
         )
 
     def forward(self, embeddings, mask=None, **kwargs):
-        mask = mask.to(Env.device)
+        if mask is not None:
+            mask = mask.to(Env.device)
 
         transformer_output = self.transformer(
             inputs_embeds=embeddings,

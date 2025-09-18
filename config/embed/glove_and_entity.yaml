@@ -1,0 +1,13 @@
+embeddings:
+- frozen: true
+  path: data/embeddings/glove.npy
+  vocab_name: glove
+- frozen: false
+  path: data/embeddings/entity_description.npy
+  vocab_name: entity_description
+- frozen: false
+  path: data/embeddings/entity_relation.npy
+  vocab_name: entity_relation
+name: glove
+transformation: auto
+transformation_dropout: 0.1

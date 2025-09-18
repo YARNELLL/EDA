@@ -49,8 +49,9 @@ from typing import Optional, Tuple, Dict, cast
 import numpy as np
 import pigmento
 import torch
-from pigmento import pnt                        # colourful logging
-from transformers import get_linear_schedule_with_warmup
+from pigmento import pnt
+from transformers import get_linear_schedule_with_warmup, get_cosine_schedule_with_warmup
+from unitok import JsonHandler
 
 from loader.cacher.item_cacher import ItemCacher
 # Local project imports
@@ -129,7 +130,7 @@ class BaseLego:
             exp=self.exp,
         )
 
-        # Short-cuts for convenience
+        # 获得模型
         self.legommender = self.manager.legommender.to(Env.device)
         self.resampler   = self.manager.resampler
         self.cacher      = self.legommender.cacher
@@ -208,18 +209,13 @@ class BaseLego:
                 if p.requires_grad:
                     pnt(name, p.data.shape)
 
-    def init_scheduler(self) -> None:
-        """
-        Linear warm-up learning rate schedule.
-        """
-        self.scheduler = get_linear_schedule_with_warmup(
+    def init_scheduler(self):
+        total_steps = len(self.manager.train_set) // self.exp.policy.batch_size * self.exp.policy.epoch
+        warmup_steps = int(self.exp.policy.warmup * total_steps)
+        self.scheduler = get_cosine_schedule_with_warmup(
             self.optimizer,
-            num_warmup_steps=self.exp.policy.n_warmup,
-            num_training_steps=(
-                len(self.manager.train_set)
-                // self.exp.policy.batch_size
-                * self.exp.policy.epoch
-            ),
+            num_warmup_steps=warmup_steps,
+            num_training_steps=total_steps,
         )
 
     # ------------------------------------------------------------------ #

@@ -32,25 +32,13 @@ class UTHub:
     # Public API                                                         #
     # ------------------------------------------------------------------ #
     @classmethod
-    def get(cls, path: str, use_filter_cache: bool = False) -> LegoUT:
-        """
-        Retrieve a `LegoUT` instance for *path*.  If the dataset was
-        requested earlier the cached object is returned; otherwise it is
-        loaded from disk.
-
-        Parameters
-        ----------
-        path : str
-            Directory that contains a dataset previously saved by UniTok.
-        use_filter_cache : bool
-            Forwarded to `LegoUT.load`.  Controls whether filter results
-            should be cached / restored (see `LegoUT` docs for details).
-        """
-        # Return cached instance if available
+    def get(cls, path, use_filter_cache=False) -> LegoUT:
+        # 查看是否有缓存
         if path in cls._instances:
             return cls._instances[path]
 
         # Otherwise load from disk and remember it
         depot = LegoUT.load(path, use_filter_cache=use_filter_cache)
+        # 缓存
         cls._instances[path] = depot
         return depot
