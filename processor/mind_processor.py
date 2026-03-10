@@ -25,7 +25,6 @@ from unitok.tokenizer.glove_tokenizer import GloVeTokenizer
 from embedder.glove_embedder import GloVeEmbedder
 from processor.base_processor import BaseProcessor, Interactions
 from utils.config_init import ModelInit
-import json
 
 
 class MINDProcessor(BaseProcessor):
@@ -78,10 +77,15 @@ class MINDProcessor(BaseProcessor):
         self.add_item_tokenizer(llama1_tokenizer)
         self.add_item_tokenizer(glove_tokenizer)
 
-        self.item.add_job(tokenizer=EntityTokenizer(vocab='category'), column='category')
-        self.item.add_job(tokenizer=EntityTokenizer(vocab='subcategory'), column='subcategory')
-        # 处理实体列
-        self.item.add_job(tokenizer=EntitiesTokenizer(vocab='entities'), column='all_ent_wikidata_ids')
+        # Simple categorical tokenizers ----------------------------------------
+        self.item.add_feature(
+            tokenizer=EntityTokenizer(vocab="category"),
+            column="category",
+        )
+        self.item.add_feature(
+            tokenizer=EntityTokenizer(vocab="subcategory"),
+            column="subcategory",
+        )
 
     # ================================================================== #
     #                         Raw file loaders
@@ -92,9 +96,12 @@ class MINDProcessor(BaseProcessor):
         """
         return pd.read_csv(
             filepath_or_buffer=cast(str, path),
-            sep='\t',
-            names=[self.IID_COL, 'category', 'subcategory', 'title', 'abstract', 'url', 'tit_ent', 'abs_ent'],
-            usecols=[self.IID_COL, 'category', 'subcategory', 'title', 'abstract', 'tit_ent', 'abs_ent'],
+            sep="\t",
+            names=[
+                self.IID_COL, "category", "subcategory",
+                "title", "abstract", "url", "tit_ent", "abs_ent",
+            ],
+            usecols=[self.IID_COL, "category", "subcategory", "title", "abstract"],
         )
 
     def load_items(self) -> pd.DataFrame:
@@ -105,54 +112,14 @@ class MINDProcessor(BaseProcessor):
         train_df = self._load_items(os.path.join(self.data_dir, "train", "news.tsv"))
         valid_df = self._load_items(os.path.join(self.data_dir, "dev", "news.tsv"))
         item_df = pd.concat([train_df, valid_df]).drop_duplicates([self.IID_COL])
-        
-        # 处理实体字段
-        def extract_wikidata_ids(json_str: str) -> list:
-            try:
-                entities = json.loads(json_str)
-                return [e["WikidataId"] for e in entities if "WikidataId" in e]
-            except (json.JSONDecodeError, TypeError):
-                return []
-        
-        # 提取实体
-        for col in ['tit_ent', 'abs_ent']:
-            new_col_name = f"{col}_wiki_ids"
-            item_df[new_col_name] = item_df[col].apply(extract_wikidata_ids)
 
-        # 删除原始列
-        item_df.drop(columns=['tit_ent', 'abs_ent'], inplace=True)
-
-        # 选择是否将两个列融合成一列
-        item_df['all_ent_wikidata_ids'] = item_df.apply(
-            lambda row: list(set(row['tit_ent_wiki_ids'] + row['abs_ent_wiki_ids'])),
-            axis=1
-        )
-
-        # 删除未合并的列
-        item_df.drop(columns=['tit_ent_wiki_ids', 'abs_ent_wiki_ids'], inplace=True)
-
-        min_entities = 1
-        if min_entities > 0:
-            # 计算实体数量
-            item_df['entity_count'] = item_df['all_ent_wikidata_ids'].str.len()
-            
-            # 创建过滤条件
-            condition = item_df['entity_count'] >= min_entities
-            # 过滤前有65238个item
-            # 执行过滤
-            item_df = item_df[condition].reset_index(drop=True)
-            # 过滤后有57052个item，可以接受
-            # 移除临时计数列（可选）
-            item_df = item_df.drop(columns=['entity_count'])
-
-            
-        # 处理缺失的abstract字段
-        item_df['abstract'] = item_df['abstract'].fillna('')
-        item_df['prompt'] = 'Here is a piece of news article. '
-        item_df['prompt_title'] = 'Title: '
-        item_df['prompt_abstract'] = 'Abstract: '
-        item_df['prompt_category'] = 'Category: '
-        item_df['prompt_subcategory'] = 'Subcategory: '
+        # Clean-ups & prompt columns ------------------------------------------
+        item_df["abstract"] = item_df["abstract"].fillna("")
+        item_df["prompt"]              = "Here is a piece of news article. "
+        item_df["prompt_title"]        = "Title: "
+        item_df["prompt_abstract"]     = "Abstract: "
+        item_df["prompt_category"]     = "Category: "
+        item_df["prompt_subcategory"]  = "Subcategory: "
         return item_df
 
     # ------------------------------------------------------------------ #
@@ -180,7 +147,6 @@ class MINDProcessor(BaseProcessor):
 
         # Convert “nid1 nid2 …” → list[str]
         users[self.HIS_COL] = users[self.HIS_COL].str.split()
-        # 清除没有交互历史的用户
         users = users.dropna(subset=[self.HIS_COL])
 
         # Keep only valid nids present in the catalogue
@@ -190,7 +156,12 @@ class MINDProcessor(BaseProcessor):
         users = users[users[self.HIS_COL].map(lambda lst: len(lst) > 0)]
         return users
 
-    def _load_interactions(self, path: str, valid_item_ids: set):
+    # ------------------------------------------------------------------ #
+    def _load_interactions(self, path: str) -> pd.DataFrame:
+        """
+        Parse behaviour logs into (uid, nid, click) tuples:
+            predict column is "nid1-0 nid2-1 …" → explode rows.
+        """
         user_set = set(self.user_df[self.UID_COL].unique())
 
         interactions = pd.read_csv(
@@ -237,7 +208,7 @@ class MINDProcessor(BaseProcessor):
                                                                   index=interactions_index)
         interactions.drop(columns=['predict'], inplace=True)
         interactions[self.LBL_COL] = interactions[self.LBL_COL].astype(int)
-        return interactions.reset_index(drop=True)
+        return interactions
 
     def load_interactions(self) -> [pd.DataFrame, pd.DataFrame, pd.DataFrame]:
         valid_item_ids = set(self.item_df[self.IID_COL].unique())

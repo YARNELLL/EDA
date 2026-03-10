@@ -18,6 +18,7 @@ and instead keeps the evaluation logic self-contained and customisable.
 """
 
 import warnings
+import math
 from collections import OrderedDict
 from multiprocessing import Pool
 from typing import Dict, Union, List, Sequence, Any
@@ -106,6 +107,14 @@ class GAUC(AUC):
     name = "GAUC"
     group = True
     minimize = False
+
+    def calculate(self, scores, labels):
+        # Robust GAUC for per-group evaluation: skip groups with single-class labels
+        has_pos = any(l == 1 for l in labels)
+        has_neg = any(l == 0 for l in labels)
+        if not (has_pos and has_neg):
+            return float('nan')
+        return roc_auc_score(labels, scores)
 
 
 class LRAP(Metric):
@@ -371,8 +380,15 @@ class MetricPool:
             pool.join()
 
             values = [t.get() for t in tasks]
+            # Filter out NaNs (e.g., groups with single-class labels)
+            valid_values = [v for v in values if isinstance(v, (int, float)) and not math.isnan(v)]
+            skipped = len(values) - len(valid_values)
+            if skipped > 0:
+                warnings.warn(f"{metric} skipped {skipped} groups with single-class labels; averaged over {len(valid_values)} groups.")
             # Convert to tensor for convenient mean() then back to Python float
-            self.values[str(metric)] = torch.tensor(values, dtype=torch.float).mean().item()
+            self.values[str(metric)] = (
+                float('nan') if len(valid_values) == 0 else torch.tensor(valid_values, dtype=torch.float).mean().item()
+            )
 
         return self.values
 

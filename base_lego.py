@@ -211,7 +211,7 @@ class BaseLego:
 
     def init_scheduler(self):
         total_steps = len(self.manager.train_set) // self.exp.policy.batch_size * self.exp.policy.epoch
-        warmup_steps = int(self.exp.policy.warmup * total_steps)
+        warmup_steps = int(self.exp.policy.n_warmup * total_steps)
         self.scheduler = get_cosine_schedule_with_warmup(
             self.optimizer,
             num_warmup_steps=warmup_steps,

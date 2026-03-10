@@ -46,7 +46,7 @@ class EntityConcatInputer(ConcatInputer):
         self,
         ut,
         inputs: List[str],
-        embedding_hub,
+        eh,
         max_entity_num: int = 5,
         entity_anchor_col: str = 'all_ent_wikidata_ids',
         entity_mode: str = MODE_CONCAT,
@@ -58,7 +58,7 @@ class EntityConcatInputer(ConcatInputer):
         # anchor max len is needed for concat length extension
         self._anchor_max_len = (ut.meta.jobs[entity_anchor_col].max_len or 1) if ut is not None else 1
 
-        super().__init__(ut=ut, inputs=inputs, embedding_hub=embedding_hub, **kwargs)
+        super().__init__(ut=ut, inputs=inputs, eh=eh, **kwargs)
         self.max_entity_num = max_entity_num
 
         # virtual sources that should align with the anchor
@@ -206,7 +206,7 @@ class EntityConcatInputer(ConcatInputer):
 
         input_embeddings = torch.zeros(
             *shape,
-            self.embedding_hub.embedding_dim,
+            self.eh.embedding_dim,
             dtype=torch.float,
         ).to(Env.device)
 
@@ -218,7 +218,7 @@ class EntityConcatInputer(ConcatInputer):
             seq = seq * mask
 
             # query EmbeddingHub by vocab name
-            embedding = self.embedding_hub(vocab_name)(seq)  # [B, L, E]
+            embedding = self.eh(vocab_name)(seq)  # [B, L, E]
             embedding = embedding * mask.unsqueeze(-1)
             input_embeddings += embedding
 
