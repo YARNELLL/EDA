@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import torch
 
+from loader.env import Env
 from model.inputer.concat_inputer import ConcatInputer
 from loader.pager.base_pager import BasePager
 
@@ -62,6 +63,8 @@ class IISANLayerPager(BasePager):
         inputer: ConcatInputer,
         num_layers: int,
         hidden_size: int,
+        entity_col: str = 'all_ent_wikidata_ids',
+        entity_injection_enabled: bool = False,
         **kwargs,
     ):
         # Provide a nice progress-bar description to BasePager
@@ -69,6 +72,8 @@ class IISANLayerPager(BasePager):
 
         self.inputer = inputer
         self.num_layers = num_layers
+        self.entity_col = entity_col
+        self.entity_injection_enabled = entity_injection_enabled
 
         # Pre-allocate the destination tensor on *CPU*.
         # layout: (item, layer, hidden)
@@ -93,7 +98,7 @@ class IISANLayerPager(BasePager):
             attention_mask  : Tensor(seq_len)
         Both tensors are detached and moved to CPU immediately.
         """
-        return dict(
+        features = dict(
             inputs_embeds=self.inputer.get_embeddings(content)
                           .cpu()
                           .detach(),
@@ -101,6 +106,14 @@ class IISANLayerPager(BasePager):
                             .cpu()
                             .detach(),
         )
+        if self.entity_injection_enabled:
+            input_ids = content.get('input_ids', {})
+            entity_ids = input_ids.get(self.entity_col)
+            if entity_ids is not None:
+                entity_ids = entity_ids.clone()
+                entity_ids[entity_ids <= Env.UNSET] = 0
+                features['entity_ids'] = entity_ids.cpu().detach()
+        return features
 
     def combine(
         self,

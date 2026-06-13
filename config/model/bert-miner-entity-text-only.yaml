@@ -1,0 +1,21 @@
+$$import:
+  - common/operators/item-bert.yaml
+  - common/operators/user-polyattention.yaml
+name: BERT-MINER-Entity-Text-Only
+meta:
+  predictor: MINER
+config:
+  use_item_content: true
+  hidden_size: 256
+  item_page_size: 1024
+  item_config:
+    tune_from: null
+    entity_injection_layer: [0,1,2,3,4,5,6,7,8,9,10,11]
+    entity_id_dim: 256
+    num_entity_tokens: 4
+    joint_train: false
+    load_entity_pretrain: false
+    freeze_item_encoder: true
+    use_entity_id: false
+    use_entity_relation: false
+    use_entity_description: true

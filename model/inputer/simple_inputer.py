@@ -52,9 +52,9 @@ class SimpleInputer(BaseInputer):
             col_input = input_ids[col]  # batch_size, content_len
             vocab = self.ut.meta.features[col].tokenizer.vocab.name
 
-            seq = col_input.to(Env.device)  # type: torch.Tensor
+            seq = col_input.to(Env.device, non_blocking=True)  # type: torch.Tensor
             # mask = (seq > Setting.UNSET).long()  # type: torch.Tensor
-            mask = attention_mask[col].to(Env.device)
+            mask = attention_mask[col].to(Env.device, non_blocking=True)
             seq *= mask
 
             embedding = self.eh(vocab, col_name=col)(seq)  # batch_size, content_len, embedding_dim

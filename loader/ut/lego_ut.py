@@ -116,13 +116,13 @@ class LegoUT(UniTok):
 
     # 比较当前过滤条件与缓存中的配置是否完全一致，包括通用过滤器和任务特定过滤器。
     def _filter_equals(self, other: dict):
-        if self.gft.name not in other or self.jft.name not in other or self.pth.name not in other:
+        if self.gft.name not in other or self.fft.name not in other or self.pth.name not in other:
             return False
 
         # 通用过滤器
         general_filters = other[self.gft.name]
         # 任务特定过滤器
-        job_specific_filters = other[self.jft.name]
+        feature_specific_filters = other[self.fft.name]
 
         # 数量不一样
         if len(general_filters) != len(self._general_filters):
@@ -134,12 +134,12 @@ class LegoUT(UniTok):
                 return False
 
         # 数量不一样
-        if len(job_specific_filters) != len(self._job_specific_filters):
+        if len(feature_specific_filters) != len(self._feature_specific_filters):
             return False
         
         # 类型不一样
-        for job_name, func_list in job_specific_filters.items():
-            if job_name not in self._job_specific_filters:
+        for feature_name, func_list in feature_specific_filters.items():
+            if feature_name not in self._feature_specific_filters:
                 return False
             if len(func_list) != len(self._feature_specific_filters[feature_name]):
                 return False
@@ -156,15 +156,15 @@ class LegoUT(UniTok):
         # Give the data file a random name to avoid collisions
         filter_name = f"{function.get_random_string(6)}.pkl"
         filter_path = os.path.join(self._filter_cache_dir, filter_name)
-        PickleHandler.save(self._legal_indices, filter_path) # 其他pkl文件存储的是合法下标
+        io.pkl_save(self._legal_indices, filter_path) # 其他pkl文件存储的是合法下标
         # json.dump(self._legal_indices, cast(SupportsWrite, open(filter_path, 'w')))
         self._caches.append({
             self.gft.name: self._general_filters,
-            self.jft.name: self._job_specific_filters,
+            self.fft.name: self._feature_specific_filters,
             self.pth.name: filter_name
         })
         # json.dump(self.cached_filters, cast(SupportsWriteStr, open(self.cached_filters_path, 'w')))
-        PickleHandler.save(self._caches, self._filter_cache_meta_path)  # filter_cache.pkl存储使用的过滤规则以及文件名字
+        io.pkl_save(self._caches, self._filter_cache_meta_path)  # filter_cache.pkl存储使用的过滤规则以及文件名字
         self._load_cache()
 
     # 若启用缓存，加载已保存的缓存信息到_caches列表。
@@ -197,7 +197,7 @@ class LegoUT(UniTok):
             for cached_filter in self._caches:
                 if self._filter_equals(cached_filter):
                     path = os.path.join(self._filter_cache_dir, cached_filter[self.pth.name])
-                    self._legal_indices = PickleHandler.load(path)
+                    self._legal_indices = io.pkl_load(path)
                     self._legal_flags = [False] * self._sample_size # valid/filters/YjSewY.pkl 载入后的个数为593105，但是self._sample_size的大小为575986
                     for index in self._legal_indices:
                         self._legal_flags[index] = True
@@ -222,9 +222,9 @@ class LegoUT(UniTok):
     def rebuild(self, selected_attrs: dict):
         attrs = set()
         for attr, truncate in selected_attrs.items():
-            attrs.add(attr)
+            attrs.add(str(attr))
             if truncate:
-                self.retruncate(attr, truncate)
+                self.retruncate(str(attr), truncate)
         self._selected_attrs = tuple(attrs)
 
     # 若有选中属性，则限制返回的数据只包含这些属性；否则正常返回。
@@ -234,5 +234,11 @@ class LegoUT(UniTok):
         `self._selected_attrs` if it is non-empty.
         """
         if len(self._selected_attrs):
+            # UniTok's __getitem__ logic for tuple key: (index, selected_cols)
+            # It expects selected_cols to be a tuple/list of strings.
+            # We already converted them to strings in rebuild(), but let's double check or just pass it.
+            # The previous error was inside selector which iterates over name_set.
+            # If name_set contains strings, it should be fine.
+            # Wait, if item is an index (int), then super().__getitem__((item, cols)) should return a dict.
             return super().__getitem__((item, self._selected_attrs))
         return super().__getitem__(item)

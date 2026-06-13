@@ -11,6 +11,9 @@ policy:
   item_lr: ${item_lr:null}$
   freeze_emb: false
   pin_memory: false
+  num_workers: ${num_workers:5}$
+  persistent_workers: ${persistent_workers:true}$
+  prefetch_factor: ${prefetch_factor:2}$
   epoch_batch: ${epoch_batch:0}$
   batch_size: ${batch_size}$
   device: gpu
@@ -18,6 +21,14 @@ policy:
   check_interval: ${interval:-2}$
   simple_dev: ${simple_dev:false}$
   disable_tqdm: ${disable_tqdm:false}$
+  lr_decay_factor: ${lr_decay_factor:0.5}$
+  postfix_interval: ${postfix_interval:0}$
+  log_grad_norm: ${log_grad_norm:false}$
+  flash_attention: ${flash_attention:true}$
+  compile: ${compile:false}$
+  compile_mode: ${compile_mode:reduce-overhead}$
+  compile_backend: ${compile_backend:inductor}$
+  compile_dynamic: ${compile_dynamic:false}$
 metrics:
   - GAUC
   - MRR

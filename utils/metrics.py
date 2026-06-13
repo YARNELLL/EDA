@@ -156,8 +156,7 @@ class MRR(Metric):
     Modified MRR that is commonly used in recommender system repositories.
     NOTE:
         This differs from the *original* definition and may yield a higher
-        value when multiple relevant items exist.  A warning is emitted in
-        MetricPool.parse() to make the user aware of this fact.
+        value when multiple relevant items exist.
     """
     name = "MRR"
     group = True
@@ -174,7 +173,10 @@ class MRR(Metric):
 
         y_true = [labels[i] for i in order]
         rr_score = [y_true[i] / (i + 1) for i in range(len(y_true))]
-        return sum(rr_score) / sum(y_true)                # mean over positives
+        pos_num = sum(y_true)
+        if pos_num == 0:
+            return float('nan')
+        return sum(rr_score) / pos_num                # mean over positives
 
 
 class F1(Metric):
@@ -231,7 +233,10 @@ class Recall(Metric):
 
     def calculate(self, scores, labels):
         scores, labels = zip(*sorted(zip(scores, labels), key=lambda x: x[0], reverse=True))
-        return sum(labels[: self.n]) * 1.0 / sum(labels)
+        total_positive = sum(labels)
+        if total_positive == 0:
+            return float('nan')
+        return sum(labels[: self.n]) * 1.0 / total_positive
 
     def __str__(self):
         return f"{self.name}@{self.n}"
@@ -249,7 +254,12 @@ class NDCG(Metric):
         self.n = n
 
     def calculate(self, scores, labels):
-        return ndcg_score([labels], [scores], k=self.n)
+        if len(labels) <= 1:
+            return float('nan')
+        try:
+            return ndcg_score([labels], [scores], k=self.n)
+        except ValueError:
+            return float('nan')
 
     def __str__(self):
         return f"{self.name}@{self.n}"
@@ -311,14 +321,6 @@ class MetricPool:
 
             metric_cls = MetricPool.metric_dict[m.upper()]
             metric = metric_cls(*argument)
-
-            # Warn about the non-standard MRR implementation
-            if isinstance(metric, MRR):
-                warnings.warn(
-                    "Following existing recommendation repositories, "
-                    "the implementation of MRR is *not* the original one. "
-                    "To get the original definition, use MRR0 instead."
-                )
 
             metrics.append(metric)
 

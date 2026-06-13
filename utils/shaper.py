@@ -43,7 +43,7 @@ class Reshaper(Iterating):
         else:
             # Ensure the batch size matches the expected size
             assert self.batch_size == x.shape[0], 'Batch size mismatch'
-        return x.view(-1, x.shape[-1])  # Flatten all but the last dimension
+        return x.reshape(-1, x.shape[-1])  # Flatten all but the last dimension
 
 
 class Recover(Iterating):
@@ -73,7 +73,7 @@ class Recover(Iterating):
             torch.Tensor: The reshaped tensor.
         """
         if isinstance(x, torch.Tensor):
-            return x.view(self.batch_size, -1, x.shape[-1])  # Restore the batch size
+            return x.reshape(self.batch_size, -1, x.shape[-1])  # Restore the batch size
 
 
 class Shaper:

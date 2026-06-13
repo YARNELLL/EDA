@@ -150,6 +150,7 @@ class IISANOperator(LMOperator):
             self,
             inputs_embeds,
             attention_mask,
+            **kwargs,
     ):
         output: BaseModelOutputWithPast = self.transformer(
             inputs_embeds=inputs_embeds,
@@ -203,6 +204,8 @@ class IISANOperator(LMOperator):
             inputer=self.inputer,
             num_layers=self.num_hidden_layers,
             hidden_size=self.cache_hidden_size,
+            entity_injection_enabled=bool(getattr(self, 'enable_entity_injection', False)),
+            entity_col='all_ent_wikidata_ids',
             contents=contents,
             model=self.get_hidden_states,
             page_size=self.lego_config.item_page_size,
@@ -212,5 +215,4 @@ class IISANOperator(LMOperator):
 
         np.save(self._get_cache_path(), pager.final_states.float().numpy())
         pnt(f'caches saved to {self._cache_base_dir}')
-
 

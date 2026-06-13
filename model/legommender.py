@@ -116,6 +116,8 @@ class Legommender(nn.Module):
             if self.use_neg_sampling
             else nn.BCEWithLogitsLoss()
         )
+        self.latest_loss_breakdown = None
+        self._entity_input_probe_logged = False
 
     # ------------------------------------------------------------------ #
     # Helper – sample size determination                                 #
@@ -131,6 +133,40 @@ class Legommender(nn.Module):
         # Assume dict[str -> Tensor]
         first_key = next(iter(item_content.keys()))
         return item_content[first_key].shape[0]
+
+    @staticmethod
+    def _is_oom_error(error: RuntimeError) -> bool:
+        msg = str(error).lower()
+        return "out of memory" in msg or "cuda error: out of memory" in msg
+
+    def _infer_item_page_size(self, sample_size: int) -> int:
+        page_size = self.config.item_page_size or sample_size
+        page_size = min(page_size, sample_size)
+        return max(page_size, 1)
+
+    def _run_item_operator(self, item_content, mask, kwargs, sample_size: int):
+        max_batch = self._infer_item_page_size(sample_size)
+        initial_batch = max_batch
+        oom_retries = 0
+        while True:
+            try:
+                item_repr = self.item_op.get_full_placeholder(sample_size).to(Env.device)
+                num_batches = (sample_size + max_batch - 1) // max_batch
+                for i in range(num_batches):
+                    start, end = i * max_batch, min((i + 1) * max_batch, sample_size)
+                    sub_mask = None if mask is None else mask[start:end]
+                    sub_kwargs = {}
+                    for k, v in kwargs.items():
+                        sub_kwargs[k] = v[start:end]
+                    item_repr[start:end] = self.item_op(item_content[start:end], mask=sub_mask, **sub_kwargs)
+                return item_repr
+            except RuntimeError as e:
+                if (not self._is_oom_error(e)) or max_batch == 1:
+                    raise
+                oom_retries += 1
+                max_batch = max(max_batch // 2, 1)
+                pnt(f'reduce item_page_size due to OOM: {initial_batch} -> {max_batch} (retry={oom_retries})')
+                torch.cuda.empty_cache()
 
     # ------------------------------------------------------------------ #
     # Item content                                                       #
@@ -160,7 +196,7 @@ class Legommender(nn.Module):
         if not Env.lm_cache:
             _shape = None
             item_content = self.shaper.transform(batch[col])  # batch_size, click_size, max_seq_len -> batch_size * click_size, max_seq_len
-            attention_mask = self.item_op.inputer.get_mask(item_content)
+            mask = self.item_op.inputer.get_mask(item_content)
             # 进行ID->特征向量转换
             item_content = self.item_op.inputer.get_embeddings(item_content)
         else:
@@ -172,16 +208,52 @@ class Legommender(nn.Module):
 
         # -------------- 3) batched forward through item_op ---------- #
         sample_size = self._get_sample_size(item_content)
-        max_batch = self.config.item_page_size or sample_size
-        num_batches = (sample_size + max_batch - 1) // max_batch
+        item_repr = None
 
-        # Pre-allocate → directly on proper device
-        item_repr = self.item_op.get_full_placeholder(sample_size).to(Env.device)
+        # Prepare kwargs for item_op (e.g. entity injection)
+        kwargs = {}
+        entity_col = 'all_ent_wikidata_ids'
+        if bool(getattr(self.item_op, 'enable_entity_injection', False)):
+            entity_ids = None
+            entity_source = None
+            if entity_col in batch:
+                entity_ids = batch[entity_col]
+                entity_source = 'batch'
+            else:
+                content = batch.get(col)
+                if isinstance(content, dict):
+                    input_ids = content.get('input_ids')
+                    if isinstance(input_ids, dict) and entity_col in input_ids:
+                        entity_ids = input_ids[entity_col]
+                        entity_source = f'{col}.input_ids'
 
-        for i in range(num_batches):
-            start, end = i * max_batch, min((i + 1) * max_batch, sample_size)
-            sub_mask = None if mask is None else mask[start:end]
-            item_repr[start:end] = self.item_op(item_content[start:end], mask=sub_mask)
+            if isinstance(entity_ids, torch.Tensor):
+                entity_ids = entity_ids.clone()
+                entity_ids[entity_ids <= Env.UNSET] = 0
+                if col == self.cm.history_col:
+                    if entity_ids.dim() == 3:
+                        kwargs['entity_ids'] = self.shaper.transform(entity_ids)
+                elif col == self.cm.item_col:
+                    target_dim = batch[col].dim() if isinstance(batch[col], torch.Tensor) else None
+                    if target_dim is not None and entity_ids.dim() in {target_dim, target_dim + 1}:
+                        kwargs['entity_ids'] = self.shaper.transform(entity_ids)
+                    elif target_dim is None and entity_ids.dim() == 2:
+                        kwargs['entity_ids'] = entity_ids
+
+                if (not self._entity_input_probe_logged) and ('entity_ids' in kwargs):
+                    valid_entities = int((kwargs['entity_ids'] > 0).sum().item())
+                    pnt(
+                        f'entity_ids source={entity_source}, col={col}, '
+                        f'shape={tuple(kwargs["entity_ids"].shape)}, valid_entities={valid_entities}'
+                    )
+                    self._entity_input_probe_logged = True
+
+        item_repr = self._run_item_operator(
+            item_content=item_content,
+            mask=mask,
+            kwargs=kwargs,
+            sample_size=sample_size,
+        )
 
         # Reshape back to original layout when LM cache was used
         if Env.lm_cache:
@@ -211,20 +283,25 @@ class Legommender(nn.Module):
 
         return self.user_op(
             clicks,
-            mask=batch[self.cm.mask_col].to(Env.device),
+            mask=batch[self.cm.mask_col].to(Env.device, non_blocking=True),
         )
 
     def forward(self, batch):
+        self.latest_loss_breakdown = None
         # 如果只有一个目标物品需要添加一个维度
         if isinstance(batch[self.cm.item_col], torch.Tensor) and batch[self.cm.item_col].dim() == 1:
             batch[self.cm.item_col] = batch[self.cm.item_col].unsqueeze(1)
+        if hasattr(self.item_op, 'reset_aux_losses'):
+            self.item_op.reset_aux_losses()
 
         # 是否使用物品内容特征，也就是文本信息
         if self.config.use_item_content:
             item_embeddings = self.get_item_content(batch, self.cm.item_col)
         else: # 只是用Id特征
             vocab = self.config.user_ut.meta.jobs[self.cm.history_col].tokenizer.vocab.name
-            item_embeddings = self.embedding_hub(vocab, col_name=self.cm.history_col)(batch[self.cm.item_col].to(Env.device))
+            item_embeddings = self.embedding_hub(vocab, col_name=self.cm.history_col)(
+                batch[self.cm.item_col].to(Env.device, non_blocking=True)
+            )
 
         # user side
         user_embeddings = self.get_user_content(batch)
@@ -235,13 +312,27 @@ class Legommender(nn.Module):
             labels = torch.zeros(scores.size(0), dtype=torch.long, device=Env.device)
         else:
             scores = self._predict_for_ranking(item_embeddings, user_embeddings)
-            labels = batch[self.cm.label_col].float().to(Env.device)
+            labels = batch[self.cm.label_col].float().to(Env.device, non_blocking=True)
 
         # -------------- return depending on run-mode ---------------- #
         if Env.is_testing or (Env.is_evaluating and not Env.simple_dev):
             return scores
 
-        return self.loss_func(scores, labels)
+        base_loss = self.loss_func(scores, labels)
+        contrastive_loss = None
+        total_loss = base_loss
+        if hasattr(self.item_op, 'pop_aux_loss'):
+            aux_loss = self.item_op.pop_aux_loss()
+            if aux_loss is not None:
+                contrastive_loss = aux_loss
+                total_loss = total_loss + aux_loss
+        zero = total_loss.detach().new_zeros(())
+        self.latest_loss_breakdown = {
+            'main_loss': base_loss.detach(),
+            'contrastive_loss': contrastive_loss.detach() if contrastive_loss is not None else zero,
+            'total_loss': total_loss.detach(),
+        }
+        return total_loss
 
     # ------------------------------------------------------------------ #
     # Internal prediction helpers                                        #

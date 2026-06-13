@@ -58,6 +58,7 @@ unchanged**.
 
 from __future__ import annotations
 
+import os
 from typing import Type, Optional
 
 from pigmento import pnt
@@ -153,12 +154,36 @@ class Manager:
         input_cols = [] # 最终输入列列表
         selected_attrs = dict() # 列名与截断配置的映射
         for value in inputs:
-            if isinstance(value, dict): # 解析列配置（可能含截断参数）
-                if len(value) != 1:
-                    raise ValueError(f'Invalid input column: {inputs}')
-                col, truncate = list(value.items())[0]
-            else:
+            # Check if value is dict-like (including oba.Obj)
+            col, truncate = None, None
+
+            if isinstance(value, str) and '|' in value:
+                maybe_col, maybe_truncate = value.rsplit('|', 1)
+                maybe_col = maybe_col.strip()
+                maybe_truncate = maybe_truncate.strip()
+                if maybe_col:
+                    col = maybe_col
+                    try:
+                        truncate = int(maybe_truncate)
+                    except (TypeError, ValueError):
+                        truncate = None
+            
+            if (hasattr(value, 'items') and callable(value.items)) or isinstance(value, dict):
+                items = list(value.items())
+                if len(items) == 1:
+                    col, truncate = items[0]
+            
+            if col is None:
                 col, truncate = value, None
+            
+            # Ensure col is string (e.g. from oba.Obj)
+            col_str = str(col)
+            
+            # Filter out empty Obj artifacts or invalid columns
+            if col_str == 'Obj()':
+                continue
+                
+            col = col_str
 
             # 处理列复制逻辑（如 "current_col -> new_col"）
             with ut:
@@ -178,9 +203,24 @@ class Manager:
             selected_attrs[col] = truncate
             input_cols.append(col)
 
+        entity_col = 'all_ent_wikidata_ids'
+        item_config = getattr(getattr(self.model, 'config', None), 'item_config', None)
+        injection_layers = getattr(item_config, 'entity_injection_layer', None) if item_config is not None else None
+        injection_enabled = (
+            injection_layers is not None
+            and str(injection_layers) != 'Obj()'
+            and not (isinstance(injection_layers, list) and len(injection_layers) == 0)
+        )
+        if injection_enabled and entity_col not in input_cols:
+            raise ValueError(
+                f'entity injection enabled but item inputs missing {entity_col}. '
+                f'resolved inputs: {input_cols}'
+            )
+
         # 添加主键列并重建UT
         selected_attrs[ut.key_job.name] = None
         ut.rebuild(selected_attrs)  # 根据选中列重建数据单元
+        pnt(f'item inputs resolved: {input_cols}')
         return ut, input_cols
 
     def load_users(self):
@@ -188,8 +228,8 @@ class Manager:
         # 按配置截断用户历史序列
         if self.data.user.truncate:
             ut.retruncate(
-                job=ut.meta.jobs[self.cm.history_col],  # 历史列对应的工作
-                truncate=self.data.user.truncate    # 截断长度
+                self.cm.history_col,
+                self.data.user.truncate
             )
         return ut
 
@@ -310,9 +350,9 @@ class Manager:
             transformation_dropout=self.embed.transformation_dropout,
         )
         for info in self.embed.embeddings: # 这里可以添加多个嵌入向量源
-            self.embedding_hub.load_pretrained_embedding(**info)
+            self.eh.load_pretrained_embedding(**info)
         if self.lego_config.use_item_content:   # 注册词表或数据单元
-            self.embedding_hub.register_ut(self.item_ut, self.item_inputs)
+            self.eh.register_ut(self.item_ut, self.item_inputs)
         else:
             self.eh.register_vocab(self.item_ut.key_feature.tokenizer.vocab)
 
@@ -364,14 +404,35 @@ class Manager:
     # ------------------------------------------------------------------ #
     # DataLoader helpers                                                 #
     # ------------------------------------------------------------------ #
+    @staticmethod
+    def _resolve_num_workers(raw_num_workers) -> int:
+        num_workers = int(raw_num_workers)
+        if num_workers >= 0:
+            return num_workers
+        cpu_count = os.cpu_count() or 1
+        return max(min(cpu_count - 1, 32), 1)
+
     def _get_loader(self, mode: Symbol):
-        return DataLoader(
+        num_workers = self._resolve_num_workers(getattr(self.exp.policy, "num_workers", 5))
+        persistent_workers = (
+            bool(getattr(self.exp.policy, "persistent_workers", num_workers > 0))
+            if num_workers > 0 else False
+        )
+        prefetch_factor = getattr(self.exp.policy, "prefetch_factor", None)
+
+        loader_kwargs = dict(
             dataset=self.inter_sets[mode],
             shuffle=mode is Symbols.train,
             batch_size=self.exp.policy.batch_size,
             pin_memory=self.exp.policy.pin_memory,
-            num_workers=5,
+            num_workers=num_workers,
+            persistent_workers=persistent_workers,
         )
+
+        if num_workers > 0 and prefetch_factor is not None:
+            loader_kwargs["prefetch_factor"] = prefetch_factor
+
+        return DataLoader(**loader_kwargs)
 
     # Shortcuts
     train_ut = property(lambda self: self.inter_uts[Symbols.train])
@@ -407,6 +468,7 @@ class Manager:
             Env.train()
             self.legommender.train()
             self.legommender.cacher.clean()
+            self.resampler.clear_user_cache()
             return
 
         # ─ evaluation / test ─

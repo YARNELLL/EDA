@@ -1,0 +1,17 @@
+$$import:
+  - common/operators/item-bert-iisan.yaml
+  - common/operators/user-polyattention.yaml
+name: BERT-IISAN-MINER-No-Entity
+meta:
+  predictor: MINER
+config:
+  use_item_content: true
+  hidden_size: 256
+  item_page_size: 1024
+  item_config:
+    entity_injection_layer: []
+    entity_id_dim: 256
+    num_entity_tokens: 4
+    joint_train: false
+    load_entity_pretrain: false
+    freeze_item_encoder: true

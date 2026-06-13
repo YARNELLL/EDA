@@ -1,0 +1,28 @@
+policy:
+  epoch: 20
+  batch_size: 32
+  lr: 0.0001
+  n_warmup: 0.08
+  check_interval: 500
+  pin_memory: true
+  num_workers: -1
+  persistent_workers: true
+  prefetch_factor: 8
+  bf16: true
+  flash_attention: true
+  disable_tqdm: false
+  lr_decay_factor: 0.1
+  postfix_interval: 100
+  log_grad_norm: false
+  compile: false
+  compile_mode: reduce-overhead
+  compile_backend: inductor
+  compile_dynamic: false
+store:
+  patience: 3
+  metric: NDCG@10
+metrics:
+  - AUC
+  - MRR
+  - NDCG@5
+  - NDCG@10

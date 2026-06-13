@@ -17,6 +17,8 @@ class BaseOperatorConfig:
         self.hidden_size = hidden_size
         self.input_dim = input_dim
         self.inputer_config = inputer_config or {}
+        for k, v in kwargs.items():
+            setattr(self, k, v)
 
 
 class BaseOperator(nn.Module):

@@ -55,6 +55,7 @@ overridden for individual pre-trained files.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Dict, Iterable, cast
 
 import numpy as np
@@ -155,7 +156,8 @@ class EmbeddingHub:
         self.feature_table = nn.ModuleDict()
 
         self._pretrained_vocab_embeddings: Dict[str, PretrainedEmbedding] = dict()
-        self._pretrained_job_embeddings: Dict[str, PretrainedEmbedding] = dict()
+        self._pretrained_feature_embeddings: Dict[str, PretrainedEmbedding] = dict()
+        self._pretrained_job_embeddings = self._pretrained_feature_embeddings
 
     # ------------------------------------------------------------------ #
     # Loading of external vectors                                        #
@@ -338,6 +340,143 @@ class EmbeddingHub:
     # ------------------------------------------------------------------ #
     # Registration helpers (called by data pipeline)                     #
     # ------------------------------------------------------------------ #
+    def get_col_info(self, ut, col) -> dict | None:
+        def _name_of(entry):
+            if entry is None:
+                return None
+            if isinstance(entry, dict):
+                return entry.get('name')
+            return getattr(entry, 'name', None)
+
+        def _tokenizer_of(entry):
+            if entry is None:
+                return None
+            if isinstance(entry, dict):
+                return entry.get('tokenizer')
+            return getattr(entry, 'tokenizer', None)
+
+        def _max_len_of(entry):
+            if entry is None:
+                return 0
+            if isinstance(entry, dict):
+                return entry.get('max_len', 0)
+            return getattr(entry, 'max_len', 0)
+
+        def _extract_from_obj(obj):
+            if obj is None:
+                return None
+            tokenizer = _tokenizer_of(obj)
+            vocab = getattr(tokenizer, 'vocab', None) if tokenizer is not None else None
+            if vocab is None:
+                return None
+            return {
+                'vocab_name': getattr(vocab, 'name'),
+                'vocab_size': getattr(vocab, 'size'),
+                'max_len': _max_len_of(obj),
+            }
+
+        def _find_in_container(container):
+            if container is None:
+                return None
+
+            obj = None
+            if hasattr(container, 'has'):
+                try:
+                    if container.has(col):
+                        obj = container[col]
+                except Exception:
+                    pass
+
+            if obj is None and isinstance(container, Mapping):
+                obj = container.get(col)
+
+            if obj is None and hasattr(container, 'get'):
+                try:
+                    obj = container.get(col)
+                except Exception:
+                    pass
+
+            if obj is None:
+                try:
+                    obj = container[col]
+                except Exception:
+                    pass
+
+            if obj is None and isinstance(container, list):
+                for entry in container:
+                    if _name_of(entry) == col:
+                        obj = entry
+                        break
+
+            return _extract_from_obj(obj)
+
+        if hasattr(ut, 'meta'):
+            info = _find_in_container(getattr(ut.meta, 'features', None))
+            if info:
+                return info
+            info = _find_in_container(getattr(ut.meta, 'jobs', None))
+            if info:
+                return info
+
+        info = _find_in_container(getattr(ut, 'features', None))
+        if info:
+            return info
+        info = _find_in_container(getattr(ut, 'jobs', None))
+        if info:
+            return info
+        info = _find_in_container(getattr(ut, '_jobs', None))
+        if info:
+            return info
+
+        if hasattr(ut, 'meta'):
+            tokenizers = getattr(ut.meta, 'tokenizers', None)
+            vocabularies = getattr(ut.meta, 'vocabularies', None)
+            tokenizers = tokenizers if isinstance(tokenizers, list) else []
+            vocabularies = vocabularies if isinstance(vocabularies, list) else []
+
+            ref_entry = None
+            for source in (getattr(ut.meta, 'features', None), getattr(ut.meta, 'jobs', None)):
+                if isinstance(source, list):
+                    for entry in source:
+                        if _name_of(entry) == col:
+                            ref_entry = entry
+                            break
+                if ref_entry is not None:
+                    break
+
+            if ref_entry is not None:
+                tokenizer_id = _tokenizer_of(ref_entry)
+                if isinstance(tokenizer_id, str):
+                    vocab_name = None
+                    for tok in tokenizers:
+                        if isinstance(tok, dict):
+                            tid = tok.get('tokenizer_id')
+                            if tid == tokenizer_id:
+                                vocab_name = tok.get('vocab')
+                                break
+                        else:
+                            if getattr(tok, 'tokenizer_id', None) == tokenizer_id:
+                                vocab_name = getattr(tok, 'vocab', None)
+                                break
+
+                    if vocab_name:
+                        vocab_size = 0
+                        for vocab in vocabularies:
+                            if isinstance(vocab, dict):
+                                if vocab.get('name') == vocab_name:
+                                    vocab_size = vocab.get('vocab_size', 0)
+                                    break
+                            else:
+                                if getattr(vocab, 'name', None) == vocab_name:
+                                    vocab_size = getattr(vocab, 'vocab_size', 0)
+                                    break
+                        return {
+                            'vocab_name': vocab_name,
+                            'vocab_size': vocab_size,
+                            'max_len': _max_len_of(ref_entry),
+                        }
+        return None
+
     def register_vocab(self, vocab: Vocab) -> None:
         """
         Remember the expected `vocab.size` (for conflict detection) and
@@ -360,12 +499,33 @@ class EmbeddingHub:
         listed in `used_cols`.
         """
         for col in used_cols:
-            feature = ut.meta.features[col]
-            self.build_feature_embedding(feature)
-
-            # Make sure the underlying vocabulary is covered as well
-            vocab = feature.tokenizer.vocab
-            self.register_vocab(vocab)
+             info = self.get_col_info(ut, col)
+             if info:
+                 vocab_name = info['vocab_name']
+                 vocab_size = info['vocab_size']
+                 
+                 # 1. Register Vocab
+                 class DummyVocab:
+                     def __init__(self, name, size):
+                         self.name = name
+                         self.size = size
+                 self.register_vocab(DummyVocab(vocab_name, vocab_size))
+                 
+                 # 2. Build Feature Embedding (if needed)
+                 feature_name = col
+                 if feature_name in self._pretrained_feature_embeddings:
+                      class DummyFeature:
+                          def __init__(self, name, vocab_size):
+                              self.name = name
+                              class DummyTokenizer:
+                                  def __init__(self, vsize):
+                                      class DummyVocabInternal:
+                                          def __init__(self, s): self.size = s
+                                      self.vocab = DummyVocabInternal(vsize)
+                              self.tokenizer = DummyTokenizer(vocab_size)
+                      self.build_feature_embedding(DummyFeature(feature_name, vocab_size))
+             else:
+                 pass
 
     # ------------------------------------------------------------------ #
     # Forward access                                                     #

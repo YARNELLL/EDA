@@ -107,4 +107,13 @@ class ColumnMap:
         self.item_vocab = col_to_vocab(self.item_col)
         self.label_vocab = col_to_vocab(self.label_col)
         self.user_vocab = col_to_vocab(self.user_col)
-        self.group_vocab = col_to_vocab(self.group_col)
+        try:
+            self.group_vocab = col_to_vocab(self.group_col)
+        except KeyError as e:
+            available_cols = sorted([feature.name for feature in inter_ut.meta.features])
+            raise ValueError(
+                f"group_col={self.group_col} not found in interaction features. "
+                f"available={available_cols}. "
+                f"If you recently changed group_col (e.g. to imp), regenerate processed dataset first: "
+                f"`python process.py --data mind_entity --regenerate true`."
+            ) from e

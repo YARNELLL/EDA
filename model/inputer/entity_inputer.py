@@ -208,13 +208,14 @@ class EntityConcatInputer(ConcatInputer):
             *shape,
             self.eh.embedding_dim,
             dtype=torch.float,
-        ).to(Env.device)
+            device=Env.device,
+        )
 
         for col in input_ids:
             vocab_name = self._resolve_vocab_name(col)
-            seq = input_ids[col].to(Env.device)  # [B, L] or [L] will be batched by DataLoader
+            seq = input_ids[col].to(Env.device, non_blocking=True)  # [B, L] or [L] will be batched by DataLoader
             # mask: 1 for valid positions, 0 for padding (Env.UNSET)
-            mask = (seq > Env.UNSET).long().to(Env.device)
+            mask = (seq > Env.UNSET).long()
             seq = seq * mask
 
             # query EmbeddingHub by vocab name

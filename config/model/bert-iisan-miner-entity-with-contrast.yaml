@@ -1,0 +1,19 @@
+$$import:
+  - common/operators/item-bert-iisan.yaml
+  - common/operators/user-polyattention.yaml
+name: BERT-IISAN-MINER-Entity-With-Contrast
+meta:
+  predictor: MINER
+config:
+  use_item_content: true
+  hidden_size: 256
+  item_page_size: 1024
+  item_config:
+    entity_injection_layer: [0,1,2,3,4,5,6,7,8,9,10,11]
+    entity_id_dim: 256
+    num_entity_tokens: 4
+    joint_train: true
+    load_entity_pretrain: false
+    freeze_item_encoder: true
+    contrastive_temperature: 0.07
+    contrastive_weight: 0.01

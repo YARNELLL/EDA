@@ -53,6 +53,7 @@ python trainer.py \
 
 from __future__ import annotations
 
+import os
 import psutil
 import torch
 from typing import Dict, Any, Optional
@@ -67,7 +68,6 @@ from utils import bars, io
 from utils.config_init import CommandInit
 from utils.meaner import Meaner
 from utils.metrics import MetricPool
-from utils.monitor import Monitor
 from utils.server import Server, ExperimentBody
 
 
@@ -76,6 +76,27 @@ class Trainer(Tester):
     Adds *training* capability on top of the evaluation logic provided
     by `Tester`.
     """
+
+    BETTER_DELTA = 1e-4
+
+    @staticmethod
+    def _is_better(current: float, reference: float, minimize: bool) -> bool:
+        delta = Trainer.BETTER_DELTA
+        return current <= reference - delta if minimize else current >= reference + delta
+
+    @staticmethod
+    def _is_drop(current: float, previous: float, minimize: bool) -> bool:
+        return not Trainer._is_better(current, previous, minimize)
+
+    @staticmethod
+    def _policy_or_default(value, default):
+        if value is None:
+            return default
+        if type(value).__name__ == 'NotFound':
+            return default
+        if str(value) == 'Obj()':
+            return default
+        return value
 
     # Will be populated in `prepare_live_experiment` if `--session` is set.
     server: Optional[Server] = None
@@ -123,6 +144,17 @@ class Trainer(Tester):
     # ------------------------------------------------------------------ #
     # Dev-set evaluation helpers                                         #
     # ------------------------------------------------------------------ #
+    def _move_batch_to_device(self, obj):
+        if torch.is_tensor(obj):
+            return obj.to(Env.device, non_blocking=True)
+        if isinstance(obj, dict):
+            return {k: self._move_batch_to_device(v) for k, v in obj.items()}
+        if isinstance(obj, list):
+            return [self._move_batch_to_device(v) for v in obj]
+        if isinstance(obj, tuple):
+            return tuple(self._move_batch_to_device(v) for v in obj)
+        return obj
+
     def simple_evaluate(self, dev_bar: bars.Bar):
         """
         Compute the *training* loss over the dev loader.
@@ -147,85 +179,218 @@ class Trainer(Tester):
         assert self.exp.store.metric, "A dev metric must be specified (`exp.store.metric`)."
         loader = self.manager.get_dev_loader()
 
+        metrics = [self.exp.store.metric]
+        if hasattr(self.exp, 'metrics') and self.exp.metrics:
+            metrics.extend(self.exp.metrics)
+        metrics = list(set(metrics))
+
         results = self.evaluate(loader,
-                                metrics=[self.exp.store.metric],
+                                metrics=metrics,
                                 bar=dev_bar)
         return results, results[self.exp.store.metric]
     # 训练程序
     def train(self):
-        # 监视器
-        # 判断是否需要提前停止训练
-        monitor = Monitor(
-            patience=self.exp.store.patience,
-            minimize=Env.simple_dev or MetricPool.is_minimize(self.exp.store.metric)
-        )
-
         dev_func = self.simple_evaluate if Env.simple_dev else self.dev
+        minimize = Env.simple_dev or MetricPool.is_minimize(self.exp.store.metric)
+        best_metric = None
+        prev_metric = None
+        consecutive_drop = 0
+        lr_decay_factor = self._policy_or_default(getattr(self.exp.policy, 'lr_decay_factor', None), 0.5)
+        try:
+            lr_decay_factor = float(lr_decay_factor)
+        except (TypeError, ValueError):
+            lr_decay_factor = 0.5
+        if not (0 < lr_decay_factor < 1):
+            lr_decay_factor = 0.5
         # 训练需要的步数
         train_steps = len(self.manager.train_set) // self.exp.policy.batch_size
         accumulate_step = 0
         # 累积训练的步数间隔
-        accumulate_batch = self.exp.policy.accumulate_batch or 1
+        accumulate_batch = self._policy_or_default(getattr(self.exp.policy, 'accumulate_batch', None), 1)
+        try:
+            accumulate_batch = int(accumulate_batch)
+        except (TypeError, ValueError):
+            accumulate_batch = 1
+        accumulate_batch = max(accumulate_batch, 1)
 
         # Interval at which we log `loss=` lines to the .log file
-        check_interval = self.exp.policy.check_interval
+        check_interval = self._policy_or_default(getattr(self.exp.policy, 'check_interval', None), 0)
+        try:
+            check_interval = int(check_interval)
+        except (TypeError, ValueError):
+            check_interval = 0
         if check_interval and check_interval < 0:
             # Interpret negative value as "n chunks per epoch"
             check_interval = max(train_steps // (-check_interval), 1)
 
-        meaner = Meaner()
         loader = self.manager.get_train_loader()
 
-        # ------------------------------------------------------------------ #
-        # Epoch loop                                                         #
-        # ------------------------------------------------------------------ #
-        self.optimizer.zero_grad()
+        use_amp = self._policy_or_default(getattr(self.exp.policy, 'bf16', None), False)
+        if use_amp:
+            pnt("Using BF16 Mixed Precision Training")
+        use_flash_attention = self._policy_or_default(getattr(self.exp.policy, 'flash_attention', None), True)
+        if isinstance(use_flash_attention, str):
+            use_flash_attention = use_flash_attention.strip().lower() in {'true', '1', 'yes', 'y', 'on'}
+        else:
+            use_flash_attention = bool(use_flash_attention)
+        if use_flash_attention and torch.cuda.is_available():
+            if hasattr(torch.backends.cuda, 'enable_flash_sdp'):
+                torch.backends.cuda.enable_flash_sdp(True)
+            if hasattr(torch.backends.cuda, 'enable_mem_efficient_sdp'):
+                torch.backends.cuda.enable_mem_efficient_sdp(True)
+            if hasattr(torch.backends.cuda, 'enable_math_sdp'):
+                torch.backends.cuda.enable_math_sdp(True)
+            pnt('Flash attention backend preference enabled (SDPA)')
+        use_compile = self._policy_or_default(getattr(self.exp.policy, 'compile', None), False)
+        if isinstance(use_compile, str):
+            use_compile = use_compile.strip().lower() in {'true', '1', 'yes', 'y', 'on'}
+        else:
+            use_compile = bool(use_compile)
+        compile_mode = self._policy_or_default(getattr(self.exp.policy, 'compile_mode', None), 'reduce-overhead')
+        compile_backend = self._policy_or_default(getattr(self.exp.policy, 'compile_backend', None), 'inductor')
+        compile_dynamic = self._policy_or_default(getattr(self.exp.policy, 'compile_dynamic', None), False)
+        if isinstance(compile_dynamic, str):
+            compile_dynamic = compile_dynamic.strip().lower() in {'true', '1', 'yes', 'y', 'on'}
+        else:
+            compile_dynamic = bool(compile_dynamic)
+        has_entity_injection = bool(
+            hasattr(self.legommender, 'item_op')
+            and getattr(self.legommender.item_op, 'enable_entity_injection', False)
+        )
+        if has_entity_injection and compile_mode == 'reduce-overhead':
+            compile_mode = 'max-autotune-no-cudagraphs'
+            pnt('Detected entity injection, switch compile_mode to max-autotune-no-cudagraphs')
+        train_model = self.legommender
+        if use_compile:
+            if hasattr(torch, 'compile'):
+                train_model = torch.compile(
+                    self.legommender,
+                    mode=compile_mode,
+                    backend=compile_backend,
+                    dynamic=compile_dynamic,
+                )
+                pnt(
+                    f'Using torch.compile mode={compile_mode}, '
+                    f'backend={compile_backend}, dynamic={compile_dynamic}'
+                )
+            else:
+                pnt('torch.compile is not available in current torch build, fallback to eager mode')
+        postfix_interval = self._policy_or_default(getattr(self.exp.policy, 'postfix_interval', None), 0)
+        try:
+            postfix_interval = int(postfix_interval)
+        except (TypeError, ValueError):
+            postfix_interval = 0
+        postfix_interval = max(postfix_interval, 0)
+        epoch_batch = self._policy_or_default(getattr(self.exp.policy, 'epoch_batch', None), 0)
+        try:
+            epoch_batch = int(epoch_batch)
+        except (TypeError, ValueError):
+            epoch_batch = 0
+
+        self.optimizer.zero_grad(set_to_none=True)
         for epoch in range(self.exp.policy.epoch):
             self.legommender.train()
             self.manager.setup(Symbols.train)
+            epoch_loss_sum = 0.0
+            epoch_contrastive_loss_sum = 0.0
+            epoch_loss_count = 0
 
             for step, batch in enumerate(bar := bars.TrainBar(epoch=epoch)(loader,
                                                                            disable=self.disable_tqdm)):
-                # Forward + backward
-                loss = self.legommender(batch=batch)
+                batch = self._move_batch_to_device(batch)
+                with torch.amp.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=use_amp):
+                    loss = train_model(batch=batch)
                 loss.backward()
+                epoch_loss_sum += loss.detach().item()
+                loss_breakdown = getattr(self.legommender, 'latest_loss_breakdown', None)
+                if isinstance(loss_breakdown, dict):
+                    contrastive = loss_breakdown.get('contrastive_loss')
+                    if isinstance(contrastive, torch.Tensor):
+                        epoch_contrastive_loss_sum += contrastive.detach().item()
+                    elif contrastive is not None:
+                        epoch_contrastive_loss_sum += float(contrastive)
+                epoch_loss_count += 1
 
-                bar.set_postfix_str(f'loss: {meaner(loss.item()):.4f}')
+                if postfix_interval and (step + 1) % postfix_interval == 0:
+                    train_loss = epoch_loss_sum / epoch_loss_count
+                    train_contrastive_loss = epoch_contrastive_loss_sum / epoch_loss_count
+                    bar.set_postfix_str(f'loss: {train_loss:.4f}, ctr: {train_contrastive_loss:.6f}')
 
-                # ----------- gradient accumulation --------------------------- #
                 accumulate_step += 1
                 if accumulate_step == accumulate_batch:
                     self.optimizer.step()
-                    self.scheduler.step()
-                    self.optimizer.zero_grad()
+                    self.optimizer.zero_grad(set_to_none=True)
                     accumulate_step = 0
 
-                # ----------- optional interval logging ---------------------- #
                 if check_interval and (step + 1) % check_interval == 0:
-                    self.log_interval(epoch, step, meaner.mean)
+                    train_loss = epoch_loss_sum / epoch_loss_count
+                    train_contrastive_loss = epoch_contrastive_loss_sum / epoch_loss_count
+                    self.log_interval(epoch, step, train_loss, train_contrastive_loss)
 
-                # ----------- limit epoch length if requested ---------------- #
-                if self.exp.policy.epoch_batch:
-                    if self.exp.policy.epoch_batch < 0:  # relative
-                        if step > max(train_steps // (-self.exp.policy.epoch_batch), 1):
+                if epoch_batch:
+                    if epoch_batch < 0:
+                        if step > max(train_steps // (-epoch_batch), 1):
                             break
-                    else:  # absolute
-                        if step > self.exp.policy.epoch_batch:
+                    else:
+                        if step > epoch_batch:
                             break
 
-            # ---------------------------------------------------------------- #
-            # End of epoch → dev evaluation + early stopping decision          #
-            # ---------------------------------------------------------------- #
-            dev_bar = bars.DevBar(epoch=epoch, train_loss=meaner.mean)
+            if accumulate_step:
+                self.optimizer.step()
+                self.optimizer.zero_grad(set_to_none=True)
+                accumulate_step = 0
+            train_loss = epoch_loss_sum / max(epoch_loss_count, 1)
+            dev_bar = bars.DevBar(epoch=epoch, train_loss=train_loss)
             dev_results, monitor_metric = dev_func(dev_bar)
             self.log_epoch(epoch, dev_results)
 
-            action = monitor.push(monitor_metric)
-            if action is Symbols.stop:
-                pnt('Early stop triggered.')
-                break
-            elif action is Symbols.best:
+            if best_metric is None or self._is_better(monitor_metric, best_metric, minimize):
+                best_metric = monitor_metric
                 self.save()
+                consecutive_drop = 0
+                if self.config.model.name == 'BERT-MINER-Entity' and hasattr(self.legommender, 'item_op'):
+                    try:
+                        item_op = self.legommender.item_op
+                        if not bool(getattr(item_op, 'enable_entity_injection', False)):
+                            continue
+                        path = os.path.join(Env.ph.run_dir, 'miner_entity_best.pt')
+                        knowledge_injection = getattr(item_op, 'knowledge_injection', None)
+                        if knowledge_injection is not None:
+                            custom_state = {
+                                'knowledge_injection': knowledge_injection.state_dict(),
+                                'entity_injection_layer': getattr(item_op, 'entity_injection_layer', []),
+                                'config': self.config.model.config.item_config
+                            }
+                        else:
+                            legacy_modules = ['entity_compressor', 'id_proj', 'kg_proj', 'text_proj', 'entity_id_embedding']
+                            if not all(hasattr(item_op, module_name) for module_name in legacy_modules):
+                                continue
+                            custom_state = {
+                                'entity_compressor': item_op.entity_compressor.state_dict(),
+                                'id_proj': item_op.id_proj.state_dict(),
+                                'kg_proj': item_op.kg_proj.state_dict(),
+                                'text_proj': item_op.text_proj.state_dict(),
+                                'entity_id_embedding': item_op.entity_id_embedding.state_dict(),
+                                'entity_injection_layer': item_op.entity_injection_layer,
+                                'config': self.config.model.config.item_config
+                            }
+                        torch.save(custom_state, path)
+                        pnt(f"Saved custom entity checkpoint to {path}")
+                    except Exception as e:
+                        pnt(f"Failed to save custom entity checkpoint: {e}")
+            elif prev_metric is not None and self._is_drop(monitor_metric, prev_metric, minimize):
+                consecutive_drop += 1
+                old_lrs = [param_group['lr'] for param_group in self.optimizer.param_groups]
+                for param_group in self.optimizer.param_groups:
+                    param_group['lr'] = param_group['lr'] * lr_decay_factor
+                new_lrs = [param_group['lr'] for param_group in self.optimizer.param_groups]
+                pnt(f"Metric dropped. Reduce lr by factor {lr_decay_factor}: {old_lrs} -> {new_lrs}")
+                if consecutive_drop >= 2:
+                    pnt('Early stop triggered due to two consecutive metric drops.')
+                    break
+            else:
+                consecutive_drop = 0
+            prev_metric = monitor_metric
 
         pnt('Training Ended')
 
@@ -235,6 +400,45 @@ class Trainer(Tester):
     def test(self):
         results = super().test()
         self.complete_live_experiment(results)
+
+    # ------------------------------------------------------------------ #
+    # Custom Logging (Requirement 4.3)                                   #
+    # ------------------------------------------------------------------ #
+    def log_interval(self, epoch: int, step: int, loss: float, contrastive_loss: float = 0.0) -> None:
+        grad_norm = 0.0
+        log_grad_norm = getattr(self.exp.policy, 'log_grad_norm', False)
+        if log_grad_norm and hasattr(self.legommender, 'item_op') and hasattr(self.legommender.item_op, 'entity_compressor'):
+            params = []
+            item_op = self.legommender.item_op
+            for module in [item_op.entity_compressor, item_op.id_proj, item_op.kg_proj, item_op.text_proj, item_op.entity_id_embedding]:
+                if hasattr(module, 'parameters'):
+                    params.extend(module.parameters())
+            grads = [p.grad for p in params if p.grad is not None]
+            if grads:
+                grad_norm = torch.norm(torch.stack([torch.norm(g.detach()) for g in grads])).item()
+
+        if torch.cuda.is_available():
+            gpu_allocated = torch.cuda.memory_allocated() / 1024 / 1024
+            gpu_reserved = torch.cuda.memory_reserved() / 1024 / 1024
+            gpu_peak = torch.cuda.max_memory_allocated() / 1024 / 1024
+        else:
+            gpu_allocated = 0.0
+            gpu_reserved = 0.0
+            gpu_peak = 0.0
+        cpu_rss = psutil.Process(os.getpid()).memory_info().rss / 1024 / 1024
+
+        msg = (
+            f'[epoch {epoch}] step {step}, loss {loss:.4f}, contrastive_loss {contrastive_loss:.6f}, '
+            f'entity_grad_norm {grad_norm:.4f}, '
+            f'gpu_allocated {gpu_allocated:.2f}MB, gpu_reserved {gpu_reserved:.2f}MB, '
+            f'gpu_peak {gpu_peak:.2f}MB, cpu_rss {cpu_rss:.2f}MB'
+        )
+        pnt(msg)
+        io.file_save(
+            Env.ph.log_path,
+            msg + '\n',
+            append=True
+        )
 
     # ------------------------------------------------------------------ #
     # Helper: purify console log before uploading                         #

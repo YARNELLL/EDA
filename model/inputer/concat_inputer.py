@@ -4,6 +4,7 @@ from typing import Optional, Dict, List, cast
 import torch
 from unitok import Vocab
 
+from loader.embedding_hub import EmbeddingHub
 from loader.env import Env
 from model.inputer.base_inputer import BaseInputer
 
@@ -52,7 +53,11 @@ class ConcatInputer(BaseInputer):
     def get_max_content_len(self):
         length = 0
         for col in self.inputs:
-            length += self.ut.meta.features[col].max_len or 1
+            info = EmbeddingHub.get_col_info(None, self.ut, col)
+            if info:
+                 length += info['max_len'] or 1
+            else:
+                 length += 1
         return length
 
     def get_max_sequence_len(self):
@@ -116,16 +121,28 @@ class ConcatInputer(BaseInputer):
         input_embeddings = torch.zeros(
             *shape,
             self.eh.embedding_dim,
-            dtype=torch.float
-        ).to(Env.device)
+            dtype=torch.float,
+            device=Env.device
+        )
 
         for col in input_ids:
             # title@glove, category, all_ent_wikidata_ids
             # 处理特殊token的vocab和ut的vocab
-            vocab = col if col == self.vocab.name else self.ut.meta.jobs[col].tokenizer.vocab.name
-            seq = input_ids[col].to(Env.device)  # [B, L]
+            if col == self.vocab.name:
+                vocab = col
+            else:
+                info = EmbeddingHub.get_col_info(None, self.ut, col)
+                if info:
+                    vocab = info['vocab_name']
+                elif col in self.eh.vocab_table:
+                    # Fallback: maybe registered manually or from another source
+                    vocab = col
+                else:
+                    raise KeyError(f"Column '{col}' not found in ut jobs or features.")
+
+            seq = input_ids[col].to(Env.device, non_blocking=True)  # [B, L]
             # 创建一个掩码，只在有真实ID的位置为1，其余为0。对于 user_id，mask 是 [1, 1, -1, -1, ...]
-            mask = cast(torch.Tensor, (seq > Env.UNSET)).long().to(Env.device) # [B, L]
+            mask = cast(torch.Tensor, (seq > Env.UNSET)).long().to(Env.device, non_blocking=True) # [B, L]
             seq *= mask
             embedding = self.eh(vocab)(seq)
             embedding *= mask.unsqueeze(-1)

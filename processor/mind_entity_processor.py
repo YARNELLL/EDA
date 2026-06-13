@@ -37,6 +37,7 @@ class MIND_ENTITYProcessor(BaseProcessor):
     HIS_COL = "history"   # clicked history (space-separated nids)
     LBL_COL = "click"     # click label (0/1)
     NEG_COL = "neg"       # negative samples column (filled later)
+    IMP_COL = "imp"
 
     # ------------------------------------------------------------------ #
     # Behaviour flags
@@ -198,7 +199,7 @@ class MIND_ENTITYProcessor(BaseProcessor):
             filepath_or_buffer=cast(str, path),
             sep="\t",
             names=["imp", self.UID_COL, "time", self.HIS_COL, "predict"],
-            usecols=[self.UID_COL, "predict"],
+            usecols=[self.IMP_COL, self.UID_COL, "predict"],
         )
         interactions = interactions[interactions[self.UID_COL].isin(user_set)]
 
@@ -216,6 +217,13 @@ class MIND_ENTITYProcessor(BaseProcessor):
         # Keep only interactions whose item exists in the filtered catalogue
         interactions = interactions[interactions[self.IID_COL].isin(item_set)]
         return interactions.reset_index(drop=True)
+
+    def config_inter_tokenization(self, ut):
+        ut.add_feature(
+            tokenizer=EntityTokenizer(vocab=self.IMP_COL),
+            column=self.IMP_COL,
+            name=self.IMP_COL,
+        )
 
     def load_interactions(self) -> Interactions:
         """

@@ -125,6 +125,9 @@ class Resampler:
             item_cache.append(self.item_inputer(sample))
         return item_cache
 
+    def clear_user_cache(self) -> None:
+        self.user_cache.clear()
+
     # Static wrapper that keeps the dtype consistent
     @staticmethod
     def pack_tensor(array):
@@ -248,7 +251,8 @@ class Resampler:
         # ------------------------------------------------------------------
         # Retrieve / cache the content tensors for the clicked items
         # ------------------------------------------------------------------
-        if sample[self.user_col] in self.user_cache:
+        allow_user_history_cache = not Env.is_training
+        if allow_user_history_cache and sample[self.user_col] in self.user_cache:
             # Fast path: we have seen this user before
             sample[self.history_col] = self.user_cache[sample[self.user_col]]
         else:
@@ -256,7 +260,8 @@ class Resampler:
             sample[self.history_col] = self.stacker(
                 [self.item_cache[nid] for nid in sample[self.history_col]]
             )
-            self.user_cache[sample[self.user_col]] = sample[self.history_col]
+            if allow_user_history_cache:
+                self.user_cache[sample[self.user_col]] = sample[self.history_col]
 
     # ------------------------------------------------------------------ #
     # Public interface                                                   #

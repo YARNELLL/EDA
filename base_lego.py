@@ -50,7 +50,6 @@ import numpy as np
 import pigmento
 import torch
 from pigmento import pnt
-from transformers import get_linear_schedule_with_warmup, get_cosine_schedule_with_warmup
 from unitok import JsonHandler
 
 from loader.cacher.item_cacher import ItemCacher
@@ -59,7 +58,7 @@ from loader.env import Env
 from loader.manager import Manager
 from loader.symbols import Symbols
 from utils import bars, io
-from utils.function import seeding, get_signature
+from utils.function import seeding
 from utils.gpu import GPU
 from utils.meaner import Meaner
 from utils.metrics import MetricPool
@@ -95,12 +94,11 @@ class BaseLego:
         seeding(config.seed)                   # sets NumPy / PyTorch / random seed
 
         # ------------- 2. I/O layout ---------------------------------- #
-        # The *signature* encodes which data set / model / hyper-params
-        # are used and is therefore unique for an experiment run.
+        signature = datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')[:-3]
         Env.ph = PathHub(
             data_name=self.data.name,
             model_name=self.model.name,
-            signature=get_signature(self.data, self.embed, self.model, self.exp)
+            signature=signature
         )
 
         # ------------- 3. Logging (pigmento) -------------------------- #
@@ -115,6 +113,7 @@ class BaseLego:
         pnt('START TIME:', datetime.datetime.now())
         pnt('SIGNATURE:', Env.ph.signature)
         pnt('BASE DIR:', Env.ph.checkpoint_base_dir)
+        pnt('RUN DIR:', Env.ph.run_dir)
         pnt('python', ' '.join(sys.argv))
 
         # ------------- 4. Device placement --------------------------- #
@@ -210,13 +209,7 @@ class BaseLego:
                     pnt(name, p.data.shape)
 
     def init_scheduler(self):
-        total_steps = len(self.manager.train_set) // self.exp.policy.batch_size * self.exp.policy.epoch
-        warmup_steps = int(self.exp.policy.n_warmup * total_steps)
-        self.scheduler = get_cosine_schedule_with_warmup(
-            self.optimizer,
-            num_warmup_steps=warmup_steps,
-            num_training_steps=total_steps,
-        )
+        self.scheduler = None
 
     # ------------------------------------------------------------------ #
     # Check-pointing                                                     #
@@ -236,7 +229,11 @@ class BaseLego:
             return  # nothing to load
 
         sign = sign.replace('@', '')
-        path = os.path.join(Env.ph.checkpoint_base_dir, f'{sign}.pt')
+        path = os.path.join(Env.ph.checkpoint_base_dir, sign, 'model.pt')
+        if not os.path.exists(path):
+            legacy_path = os.path.join(Env.ph.checkpoint_base_dir, f'{sign}.pt')
+            if os.path.exists(legacy_path):
+                path = legacy_path
         state_dict = torch.load(path, map_location=Env.device)
 
         # Older versions wrapped each operator in an extra encoder layer –
@@ -246,7 +243,9 @@ class BaseLego:
 
         if not self.exp.load.model_only:
             self.optimizer.load_state_dict(state_dict['optimizer'])
-            self.scheduler.load_state_dict(state_dict['scheduler'])
+            scheduler_state = state_dict.get('scheduler')
+            if self.scheduler is not None and scheduler_state is not None:
+                self.scheduler.load_state_dict(scheduler_state)
 
         pnt(f"load model from {path}")
 
@@ -257,7 +256,7 @@ class BaseLego:
         state_dict = dict(
             model=self.legommender.state_dict(),
             optimizer=self.optimizer.state_dict(),
-            scheduler=self.scheduler.state_dict(),
+            scheduler=self.scheduler.state_dict() if self.scheduler is not None else None,
         )
         torch.save(state_dict, Env.ph.ckpt_path)
         pnt(f'save model to {Env.ph.ckpt_path}')

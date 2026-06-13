@@ -117,12 +117,8 @@ class LMLayerPager(BasePager):
             • moved to CPU (→ will be copied to GPU inside the model)
         """
         return dict(
-            inputs_embeds=self.inputer.get_embeddings(content)
-                          .cpu()
-                          .detach(),
-            attention_mask=self.inputer.get_mask(content)
-                            .cpu()
-                            .detach(),
+            inputs_embeds=self.inputer.get_embeddings(content).cpu().detach(),
+            attention_mask=self.inputer.get_mask(content).cpu().detach(),
         )
 
     def combine(

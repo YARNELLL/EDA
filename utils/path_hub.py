@@ -8,10 +8,11 @@ Given a dataset name, a model name and a unique experiment `signature`,
 the class provides convenient properties pointing to:
 
     • checkpoint_base_dir   checkpoints/<data>/<model>/
-    • log_path              <base>/<signature>.log
-    • cfg_path              <base>/<signature>.json
-    • ckpt_path             <base>/<signature>.pt
-    • result_path           <base>/<signature>.csv
+    • run_dir               <base>/<signature>/
+    • log_path              <run_dir>/run.log
+    • cfg_path              <run_dir>/config.json
+    • ckpt_path             <run_dir>/model.pt
+    • result_path           <run_dir>/result.csv
 
 The constructor will automatically:
 
@@ -43,16 +44,9 @@ class PathHub:
         self.model_name = model_name
         self.signature = signature
 
-        # -----------------------------------------------------------------
-        # Ensure the base directory exists
-        # -----------------------------------------------------------------
         os.makedirs(self.checkpoint_base_dir, exist_ok=True)
+        os.makedirs(self.run_dir, exist_ok=True)
 
-        # -----------------------------------------------------------------
-        # “Touch” the log file (create an empty file if missing)
-        # -----------------------------------------------------------------
-        # with open(self.log_path, "w") as f:
-        #     pass
         io.file_save(self.log_path, '')
 
     # ---------------------------------------------------------------------
@@ -69,23 +63,33 @@ class PathHub:
         return os.path.join("checkpoints", self.data_name, self.model_name)
 
     @property
-    def checkpoint_base_dir(self):
-        return os.path.join('checkpoints', self.data_name, self.model_name) # checkpoint的路径
+    def run_dir(self) -> str:
+        return os.path.join(self.checkpoint_base_dir, self.signature)
 
     @property
     def cfg_path(self) -> str:
         """
         Path where the JSON serialized configuration will be saved.
         """
-        return os.path.join(self.checkpoint_base_dir, f"{self.signature}.json")
+        return os.path.join(self.run_dir, "config.json")
 
     @property
-    def cfg_path(self):
-        return os.path.join(self.checkpoint_base_dir, f'{self.signature}.json') # config内容保存的路径
+    def log_path(self) -> str:
+        """
+        Path where the execution log will be saved.
+        """
+        return os.path.join(self.run_dir, "run.log")
+
+    @property
+    def ckpt_path(self) -> str:
+        """
+        Path where the model checkpoint will be saved.
+        """
+        return os.path.join(self.run_dir, "model.pt")
 
     @property
     def result_path(self) -> str:
         """
         Path where tabular evaluation results (CSV) will be stored.
         """
-        return os.path.join(self.checkpoint_base_dir, f"{self.signature}.csv")
+        return os.path.join(self.run_dir, "result.csv")

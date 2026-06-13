@@ -50,8 +50,10 @@ class PolyAttentionOperator(BaseOperator):
         """
         proj = torch.tanh(self.linear(embeddings))
         weights = torch.matmul(proj, self.context_codes.T)
-        weights = weights.permute(0, 2, 1)
-        weights = weights.masked_fill_(~mask.unsqueeze(dim=1).bool(), 1e-30)
+        weights = weights.transpose(1, 2).contiguous()
+        if mask is not None:
+            attn_mask = mask.unsqueeze(dim=1).to(dtype=torch.bool)
+            weights = weights.masked_fill(~attn_mask, 1e-30)
         weights = self.softmax(weights)
         poly_repr = torch.matmul(weights, embeddings)
 
